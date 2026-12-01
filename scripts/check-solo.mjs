@@ -142,6 +142,14 @@ for (const f of ['app/dashboard/contacts/page.tsx', 'app/dashboard/nfc/page.tsx'
 eq(['/dashboard/contacts', '/dashboard/qr', '/dashboard/nfc', '/dashboard/analytics', '/dashboard/network', '/dashboard/team'].map(S.soloShows),
   [true, true, true, false, false, false], 'Solo\'s menu: QR Code, Contacts and NFC, not Analytics, the Network or Team Cards')
 if (!/!soloUsers\.has\(r\.user_id\)/.test(read('lib/network.ts'))) bad('Solo cards must be left out of the Network directory')
+// Solo orders NFC cards like Pro (the page above), so the public NFC page must
+// not sell them as Pro only. It did until 2026-12-01, while /pricing said Solo.
+{
+  const nfcPage = read('app/nfc/page.tsx').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  for (const re of [/Pro only/i, /Pro subscribers only/i, /Get a Pro account/i, /See Pro pricing/i]) {
+    if (re.test(nfcPage)) bad(`app/nfc/page.tsx says "${nfcPage.match(re)[0]}", but Solo can order NFC cards too`)
+  }
+}
 
 const up = read('components/upgrade/UpgradeView.tsx')
 if (!/handleCheckout\(tier\)/.test(up) || !/body: JSON\.stringify\(\{ plan: billing, tier \}\)/.test(up)) bad('the plan page must sell both Solo and Pro')

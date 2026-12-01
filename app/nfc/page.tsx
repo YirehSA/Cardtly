@@ -160,7 +160,7 @@ const NFC_FAQ = [
               <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-bold mb-6 border"
                 style={{ border: '1px solid rgba(0,212,255,0.3)', color: '#00d4ff', background: 'rgba(0,212,255,0.08)' }}>
                 <Wifi className="w-3 h-3" />
-                NFC Business Cards · Pro only · 🇿🇦 SA only
+                NFC Business Cards · Solo or Pro · 🇿🇦 SA only
               </div>
 
               <h1 className="text-5xl md:text-6xl font-black tracking-tight leading-none mb-6">
@@ -183,7 +183,7 @@ const NFC_FAQ = [
                 <Link href="/pricing"
                   className="flex items-center justify-center gap-2 px-8 py-4 rounded-2xl text-base font-medium transition"
                   style={{ border: '1px solid rgba(255,255,255,0.12)', color: 'rgba(255,255,255,0.65)' }}>
-                  See Pro pricing
+                  See plans and pricing
                 </Link>
               </div>
 
@@ -192,7 +192,7 @@ const NFC_FAQ = [
                 <span>·</span>
                 <span>R{NFC_SHIPPING_RAND} shipping</span>
                 <span>·</span>
-                <span>Pro subscribers only</span>
+                <span>With Solo or Pro</span>
               </div>
             </div>
 
@@ -329,7 +329,7 @@ const NFC_FAQ = [
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-8 text-center">
             {[
-              { n: '01', title: 'Create your card',  desc: 'Sign up, no credit card needed, and get your Cardtly card set up first.' },
+              { n: '01', title: 'Create your card',  desc: 'Sign up, choose Cardtly Solo or Pro, and set up your card. NFC cards come with either plan.' },
               { n: '02', title: 'Pick your design', desc: 'Standard puts your logo and colours on our layout. Custom is designed around your brand instead. Confirm your name, job title and shipping address.' },
               { n: '03', title: 'We ship to you',    desc: 'Pay the invoice and your NFC card arrives within 5–7 business days anywhere in SA. Shipping is R100 for the whole order, however many cards are on it.' },
             ].map(({ n, title, desc }) => (
@@ -409,7 +409,7 @@ const NFC_FAQ = [
             Ready to tap <span style={gradText}>your way in?</span>
           </h2>
           <p className="mb-8" style={{ color: 'rgba(255,255,255,0.45)' }}>
-            Get a Pro account, order your card, and never run out of business cards again.
+            Choose Solo or Pro, order your card, and never run out of business cards again.
           </p>
           <Link href="/signup"
             className="inline-flex items-center gap-2 px-8 py-4 rounded-2xl text-base font-bold text-white transition hover:opacity-90"
