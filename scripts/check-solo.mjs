@@ -142,6 +142,18 @@ for (const f of ['app/dashboard/contacts/page.tsx', 'app/dashboard/nfc/page.tsx'
 eq(['/dashboard/contacts', '/dashboard/qr', '/dashboard/nfc', '/dashboard/analytics', '/dashboard/network', '/dashboard/team'].map(S.soloShows),
   [true, true, true, false, false, false], 'Solo\'s menu: QR Code, Contacts and NFC, not Analytics, the Network or Team Cards')
 if (!/!soloUsers\.has\(r\.user_id\)/.test(read('lib/network.ts'))) bad('Solo cards must be left out of the Network directory')
+// The order API holds the same gates as the page, not only the page (2026-12-01):
+// a live Solo or Pro plan, and nobody a reseller looks after.
+{
+  const api = read('app/api/nfc/order/route.ts')
+  const authAt = api.indexOf("if (!user) return NextResponse.json({ error: 'Unauthorized' }")
+  const gateAt = api.search(/const plan = await getUserPlan\(user\.id\)\s*if \(!hasCard\(plan\)\) \{\s*return NextResponse\.json\([^)]*\{ status: 403 \}\)/)
+  const scopeAt = api.search(/const scope = await resellerPriceScope\(scopeDb, user\.id\)\s*if \(scope\) \{/)
+  const insertAt = api.indexOf(".from('nfc_orders')")
+  if (gateAt < 0) bad('app/api/nfc/order must refuse an account without a live Solo or Pro plan (hasCard)')
+  if (scopeAt < 0) bad('app/api/nfc/order must refuse a reseller or a reseller\'s client: they order through the reseller')
+  if (gateAt >= 0 && scopeAt >= 0 && !(authAt < gateAt && gateAt < insertAt && scopeAt < insertAt)) bad('app/api/nfc/order must check the plan and the reseller before it writes an order')
+}
 // Solo orders NFC cards like Pro (the page above), so the public NFC page must
 // not sell them as Pro only. It did until 2026-12-01, while /pricing said Solo.
 {

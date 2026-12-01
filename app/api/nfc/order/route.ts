@@ -5,6 +5,9 @@ import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { Resend } from 'resend'
 import { FROM_EMAIL } from '@/lib/email'
 import { nfcTier, NFC_SHIPPING_RAND } from '@/lib/nfc-pricing'
+import { getUserPlan } from '@/lib/plan-server'
+import { hasCard } from '@/lib/solo'
+import { resellerPriceScope } from '@/lib/reseller'
 
 const resend = new Resend(process.env.RESEND_API_KEY)
 const ADMIN_EMAIL = 'info@yireh.co.za'
@@ -22,6 +25,25 @@ export async function POST(request: Request) {
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+    // The same two gates as the NFC page in the dashboard (Andre, 2026-12-01),
+    // which used to be the only place they were checked:
+    //   1. a live Solo or Pro plan, own or through a team (lib/solo hasCard);
+    //   2. not somebody whose Cardtly comes through a reseller, nor a
+    //      reseller's own login: they order through the reseller, at its price.
+    const plan = await getUserPlan(user.id)
+    if (!hasCard(plan)) {
+      return NextResponse.json({ error: 'NFC cards come with Cardtly Solo or Pro. Choose a plan first, then order your card.' }, { status: 403 })
+    }
+    const scopeDb = createAdminClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!) as any
+    const scope = await resellerPriceScope(scopeDb, user.id)
+    if (scope) {
+      return NextResponse.json({
+        error: scope.kind === 'reseller'
+          ? 'Order NFC cards from your Reseller page, at your reseller price.'
+          : `Your Cardtly plan comes through ${scope.name}, so NFC cards do too. Ask them to order yours.`,
+      }, { status: 409 })
+    }
 
     const body = await request.json()
     const { address, city, province, postal_code, postalCode, color, nameOnCard, titleOnCard, quantity = 1, card_id, card_slug, cards: multiCards, design_tier } = body
