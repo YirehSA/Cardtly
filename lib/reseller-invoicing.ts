@@ -7,9 +7,12 @@ import {
   sastDate, periodFor, defaultFirstIssue, dueDate, scheduledLine, invoiceTotals, longDate, plan,
   cleanInvoiceDay, cleanEmailList, randToCents, cleanText, cleanAccent, isEmail, isDate, addDays, displayStatus,
   reminderDue, isFinalReminder, daysBetween, REMINDER_LADDER, creditable, outstandingCents, creditTotals,
-  cleanHeaderStyle, headerParts, logoBox,
+  cleanHeaderStyle, headerParts, logoBox, invoiceBadge,
   type InvoiceTerm,
 } from '@/lib/reseller-invoicing-rules'
+import { effectiveLevel, RESELLER_LEVELS, type LevelKey } from '@/lib/reseller-levels'
+import { cardsEverSold } from '@/lib/reseller-levels-server'
+import { badgePngPath } from '@/lib/reseller-badge'
 
 // A reseller invoices its own clients (Andre, 2026-12-08). The reseller's
 // company is the issuer: its name, logo, VAT number and bank account, at the
@@ -61,6 +64,8 @@ export interface Profile {
   header_style?: string
   /** Payment reminders on overdue invoices (migration 112). */
   reminders_on?: boolean
+  /** The level badge on invoices, from Bronze up (migration 114). */
+  show_badge?: boolean
 }
 
 export async function getProfile(db: any, resellerId: string): Promise<Profile | null | 'off'> {
@@ -118,6 +123,7 @@ export async function saveProfile(db: any, reseller: Reseller, input: Record<str
     footer_note: cleanText(input.footer_note, 600),
     reminders_on: input.reminders_on !== false,
     header_style: cleanHeaderStyle(input.header_style),
+    show_badge: input.show_badge !== false,
     updated_at: new Date().toISOString(),
   }
 
@@ -136,8 +142,8 @@ export async function saveProfile(db: any, reseller: Reseller, input: Record<str
 
   let { error } = await db.from('reseller_billing_profiles').upsert(row, { onConflict: 'reseller_id' })
   // Before migration 112 there is no reminders switch: save the rest.
-  // Before migration 112 or 113 a newer column is missing: save the rest.
-  for (const later of ['reminders_on', 'header_style']) {
+  // Before migration 112, 113 or 114 a newer column is missing: save the rest.
+  for (const later of ['reminders_on', 'header_style', 'show_badge']) {
     if (!error || !new RegExp(later).test(error.message || '')) continue
     delete row[later]
     ;({ error } = await db.from('reseller_billing_profiles').upsert(row, { onConflict: 'reseller_id' }))
@@ -308,13 +314,33 @@ export async function stopClientBilling(db: any, reseller: Reseller, billingId: 
 
 // ── Issuing and sending ─────────────────────────────────────────────────────
 
-function snapshots(profile: Profile) {
+/** The reseller's level now: earned by cards sold, or given by hand
+ *  (lib/reseller-levels effectiveLevel). Null before migration 107. */
+async function levelNow(db: any, resellerId: string): Promise<LevelKey | null> {
+  const { data: r, error } = await db.from('resellers').select('level').eq('id', resellerId).maybeSingle()
+  if (error || !r) return null
+  // The stored level is never below one already reached, so if the count
+  // fails it is still a level the reseller holds.
+  const sold = await cardsEverSold(db, [resellerId])
+  return effectiveLevel(sold ? sold[resellerId] || 0 : 0, r.level).key
+}
+
+/** The badge for a document issued now (lib/reseller-invoicing-rules
+ *  invoiceBadge). Kept on the document, so a reprint shows the badge it was
+ *  issued with, not today's. */
+async function badgeNow(db: any, resellerId: string, profile: Pick<Profile, 'show_badge'> | null): Promise<LevelKey | null> {
+  if (profile?.show_badge === false) return null
+  return invoiceBadge(await levelNow(db, resellerId), profile?.show_badge)
+}
+
+function snapshots(profile: Profile, badge: LevelKey | null) {
   return {
     from_snapshot: {
       legalName: profile.legal_name, tradingName: profile.trading_name, regNumber: profile.reg_number,
       vatNumber: profile.vat_number, email: profile.email, phone: profile.phone, address: profile.address,
       website: profile.website, logoUrl: profile.logo_url, accent: profile.accent, footerNote: profile.footer_note,
       headerStyle: cleanHeaderStyle(profile.header_style),
+      badge,
     },
     bank_snapshot: (profile.bank_name || profile.account_number) ? {
       bankName: profile.bank_name, accountName: profile.account_name || profile.trading_name || profile.legal_name,
@@ -330,6 +356,8 @@ function toSnapshot(b: any) {
 /** Give a draft its number, dates and the issuer's details as they are now. */
 async function issue(db: any, inv: any, profile: Profile): Promise<any | Fail> {
   if (inv.number) return inv
+  // Looked up before a number is taken, so nothing here can waste one.
+  const badge = await badgeNow(db, inv.reseller_id, profile)
   const { data: number, error: nErr } = await db.rpc('reseller_next_invoice_number', { p_reseller: inv.reseller_id })
   if (nErr || !number) return fail(nErr?.message || 'Could not number the invoice.', 500)
   const today = sastDate()
@@ -337,7 +365,7 @@ async function issue(db: any, inv: any, profile: Profile): Promise<any | Fail> {
   const patch = {
     number, issued_at: new Date().toISOString(), due_at: dueDate(today, profile.payment_terms_days),
     subtotal_cents: totals.subtotalCents, vat_rate_bp: totals.vatRateBp, vat_cents: totals.vatCents, total_cents: totals.totalCents,
-    lines: totals.lines, ...snapshots(profile), updated_at: new Date().toISOString(),
+    lines: totals.lines, ...snapshots(profile, badge), updated_at: new Date().toISOString(),
   }
   const { data, error } = await db.from('reseller_client_invoices').update(patch).eq('id', inv.id).is('number', null).select('*').maybeSingle()
   if (error || !data) return fail(error?.message || 'Could not issue the invoice.', 500)
@@ -368,6 +396,40 @@ async function logoForPdf(url: string | null | undefined): Promise<{ uri: string
   }
 }
 
+/** A level badge as a small PNG data URI, for the PDF. Read from the
+ *  deployment's own files (next.config.js traces them into the functions that
+ *  make PDFs), or fetched from the site if they are not there. A data URI,
+ *  never an address: the PDF must not depend on fetching anything later. */
+const badgeCache = new Map<string, string>()
+async function badgeForPdf(key: unknown): Promise<string | null> {
+  const level = RESELLER_LEVELS.find(l => l.key === key)
+  if (!level) return null
+  const cached = badgeCache.get(level.key)
+  if (cached) return cached
+  let buf: Buffer | null = null
+  try {
+    const { readFile } = await import('node:fs/promises')
+    const { join } = await import('node:path')
+    buf = await readFile(join(process.cwd(), 'public', badgePngPath(level.key)))
+  } catch {
+    try {
+      const res = await fetch(`https://www.cardtly.com${badgePngPath(level.key)}`)
+      if (res.ok) buf = Buffer.from(await res.arrayBuffer())
+    } catch {}
+  }
+  if (!buf) return null
+  try {
+    // The 600px artwork is far more than a 50pt corner needs.
+    const sharp = (await import('sharp')).default
+    const png = await sharp(buf).resize(200, 200, { fit: 'inside' }).png({ compressionLevel: 9 }).toBuffer()
+    const uri = `data:image/png;base64,${png.toString('base64')}`
+    badgeCache.set(level.key, uri)
+    return uri
+  } catch {
+    return null
+  }
+}
+
 /** The issuer block and header of a reseller's PDF, from its snapshot. */
 async function issuerForPdf(f: any): Promise<{ from: DocView['from']; whiteLabel: NonNullable<DocView['whiteLabel']> }> {
   const logo = await logoForPdf(f.logoUrl)
@@ -382,6 +444,9 @@ async function issuerForPdf(f: any): Promise<{ from: DocView['from']; whiteLabel
       accent: f.accent || null,
       showLogo: parts.logo, showName: parts.name,
       logoBox: logo ? logoBox(logo.width, logo.height, f.headerStyle) : null,
+      // Kept on the document when it was issued. Documents from before the
+      // badge have none, and stay as they were.
+      badge: await badgeForPdf(f.badge),
     },
   }
 }
@@ -775,6 +840,8 @@ export async function issueCreditNote(db: any, reseller: Reseller, input: Record
 
   const already = Number(inv.credited_cents) || 0
   const full = input.full === true
+  // Looked up before anything is claimed or numbered.
+  const badge = await badgeNow(db, reseller.id, profile)
   let money: { subtotalCents: number; vatRateBp: number; vatCents: number; totalCents: number; lines: any[] }
   if (full && already === 0) {
     money = { subtotalCents: inv.subtotal_cents, vatRateBp: inv.vat_rate_bp, vatCents: inv.vat_cents, totalCents: inv.total_cents, lines: inv.lines || [] }
@@ -804,7 +871,7 @@ export async function issueCreditNote(db: any, reseller: Reseller, input: Record
     currency: inv.currency || 'ZAR', subtotal_cents: money.subtotalCents, vat_rate_bp: money.vatRateBp,
     vat_cents: money.vatCents, total_cents: money.totalCents, lines: money.lines,
     // The issuer as it is now, and the client as the invoice had them.
-    from_snapshot: snapshots(profile).from_snapshot, to_snapshot: inv.to_snapshot, created_by: actor,
+    from_snapshot: snapshots(profile, badge).from_snapshot, to_snapshot: inv.to_snapshot, created_by: actor,
   }).select('*').maybeSingle()
   if (wErr || !note) { await giveBack(); return fail(wErr?.message || 'Could not write the credit note.', 500) }
 
@@ -932,6 +999,10 @@ export async function invoicingOverview(db: any, reseller: Reseller) {
     // No saved details yet: shown, and saving falls back if migration 112 is missing.
     remindersReady: profile ? 'reminders_on' in profile : true,
     creditsReady: profile ? 'credit_prefix' in profile : false,
+    // The badge switch (migration 114), and the level whose badge it is, so
+    // the page can show it. The switch is left out of the level here.
+    badgeReady: profile ? 'show_badge' in profile : true,
+    badgeLevel: await levelNow(db, reseller.id),
     gaps: profileGaps(profile),
     clients: clients.filter(c => !c.offBill).map(c => {
       const b = billingRows.find((r: any) => r.client_kind === c.kind && r.client_id === c.id) || null
@@ -965,7 +1036,7 @@ export async function invoicingOverview(db: any, reseller: Reseller) {
 }
 
 /** A sample invoice on the reseller's current details, to check the look. */
-export async function previewView(reseller: Reseller, profile: Profile | null): Promise<DocView> {
+export async function previewView(db: any, reseller: Reseller, profile: Profile | null): Promise<DocView> {
   const p: Profile = profile || {
     reseller_id: reseller.id, legal_name: reseller.name, trading_name: null, reg_number: null, vat_number: null, vat_rate_bp: 1500,
     email: reseller.email, phone: reseller.phone, address: null, website: null, logo_url: null, accent: null,
@@ -978,7 +1049,7 @@ export async function previewView(reseller: Reseller, profile: Profile | null): 
   return docViewFor({
     number: `${p.invoice_prefix}-${p.next_invoice_number}`, issued_at: new Date().toISOString(), due_at: dueDate(today, p.payment_terms_days),
     subtotal_cents: totals.subtotalCents, vat_rate_bp: totals.vatRateBp, vat_cents: totals.vatCents, total_cents: totals.totalCents,
-    lines: totals.lines, ...snapshots(p),
+    lines: totals.lines, ...snapshots(p, await badgeNow(db, reseller.id, p)),
     to_snapshot: { name: 'Example Client (Pty) Ltd', contactPerson: 'Accounts', email: 'accounts@example.co.za', address: '1 Example Street, Johannesburg' },
     notes: 'This is a preview. It shows your details as your clients will see them.',
   })

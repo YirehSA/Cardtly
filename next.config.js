@@ -132,9 +132,10 @@ const nextConfig = {
 
   outputFileTracingIncludes: {
     '/api/admin/billing/**': ['./node_modules/pdfkit/js/standard-fonts/**'],
-    '/api/cron/trial-reminders': ['./node_modules/pdfkit/js/standard-fonts/**'],
+    // Plus the level badges for resellers' invoices (lib/reseller-invoicing).
+    '/api/cron/trial-reminders': ['./node_modules/pdfkit/js/standard-fonts/**', './public/badges/reseller-*.png'],
     // A reseller downloads their own invoices as PDFs.
-    '/api/reseller/**': ['./node_modules/pdfkit/js/standard-fonts/**'],
+    '/api/reseller/**': ['./node_modules/pdfkit/js/standard-fonts/**', './public/badges/reseller-*.png'],
     // A rep's prospect list as a PDF.
     '/api/prospects/**': ['./node_modules/pdfkit/js/standard-fonts/**'],
   },

@@ -15,6 +15,9 @@
 //      are closed to the browser.
 //   5. Numbers are never reused: taken in one statement, only for an invoice
 //      that has none, and a numbered invoice can be cancelled but not deleted.
+//   6. The level badge (Andre, 2026-12-08): from Bronze up, bottom-right on
+//      every page, kept on the document as issued, only as a data URI, and
+//      only when the reseller answered yes.
 //
 // Run: node scripts/check-reseller-invoicing.mjs
 
@@ -36,7 +39,7 @@ const outPdf = mkdtempSync(join(tmpdir(), 'reseller-invoicing-pdf-'))
 let R, D
 try {
   execFileSync(process.execPath,
-    ['node_modules/typescript/bin/tsc', 'lib/reseller-invoicing-rules.ts', 'lib/billing-docs.ts', '--outDir', out,
+    ['node_modules/typescript/bin/tsc', 'lib/reseller-invoicing-rules.ts', 'lib/billing-docs.ts', 'lib/reseller-levels.ts', '--outDir', out,
      '--module', 'es2020', '--target', 'es2020', '--moduleResolution', 'node', '--skipLibCheck'], { stdio: 'pipe' })
   for (const f of readdirSync(out).filter(f => f.endsWith('.js'))) {
     writeFileSync(join(out, f), readFileSync(join(out, f), 'utf8').replace(/from '(\.\/[^']+)'/g, "from '$1.mjs'"))
@@ -119,6 +122,59 @@ if (/cardtlyRule/.test(white)) bad('a reseller\'s invoice carries Cardtly\'s gra
 if (/SCAN TO SAVE/.test(white)) bad('a reseller\'s invoice carries Cardtly\'s QR caption')
 if (/cardtly/i.test(white.replace(/cardtlyRule/g, ''))) bad('a reseller\'s invoice mentions Cardtly somewhere')
 if (!/#ff0066/.test(white)) bad('a reseller\'s invoice should draw its rule in the reseller\'s colour')
+
+// ── 6. The level badge (Andre, 2026-12-08) ──────────────────────────────────
+eq(R.invoiceBadge('starter', true), null, 'no badge at Starter: it goes on from Bronze, like the listing')
+eq(R.invoiceBadge('bronze', true), 'bronze', 'a Bronze reseller has the Bronze badge')
+eq(R.invoiceBadge('platinum', undefined), 'platinum', 'the badge is on until the reseller says no')
+eq(R.invoiceBadge('gold', false), null, 'a reseller who said no gets no badge')
+eq(R.invoiceBadge('nonsense', true), null, 'an unknown level draws nothing')
+eq(R.invoiceBadge(null, true), null, 'no level, no badge')
+{
+  const findSrc = (node, src) => {
+    if (!node || typeof node !== 'object') return null
+    // A PDF node: { type, style, props: { src, fixed }, children } (lib/pdf/nodes).
+    if (node.props && node.props.src === src) return node
+    for (const v of Object.values(node)) { const f = findSrc(v, src); if (f) return f }
+    return null
+  }
+  const tree = (whiteLabel) => JSON.parse(JSON.stringify(D.invoiceDocument({ ...view, whiteLabel, stationery: { qr: null, swoosh: null } })))
+  const BADGE = 'data:image/png;base64,iVBORw0KGgo='
+  const node = findSrc(tree({ accent: '#ff0066', badge: BADGE }), BADGE)
+  if (!node) bad('a reseller\'s invoice with a badge does not draw it')
+  else {
+    const st = node.style || {}
+    if (node.props.fixed !== true) bad('the badge must be on every page (fixed)')
+    if (st.position !== 'absolute' || typeof st.right !== 'number' || typeof st.bottom !== 'number') bad('the badge must be placed in the bottom-right corner')
+    else {
+      if (st.right > 60) bad('the badge must sit in the right-hand corner')
+      if (st.bottom + st.height > 64) bad('the badge must stay inside the page\'s 64pt bottom padding, or it can land on a line item')
+      if (st.right + st.width > 110) bad('the badge must stay clear of the footer line, which stops 110pt from the right edge')
+    }
+  }
+  // Only a data URI is drawn: an address would put cardtly.com in the PDF.
+  const url = 'https://www.cardtly.com/badges/reseller-bronze.png'
+  if (findSrc(tree({ badge: url }), url)) bad('a badge given as an address must not be drawn')
+}
+const lib0 = read('lib/reseller-invoicing.ts')
+// Looked up before a number is taken (or a credit claimed), and kept.
+has(lib0, /if \(inv\.number\) return inv\n[^\n]*\n  const badge = await badgeNow\(db, inv\.reseller_id, profile\)\n[\s\S]{0,300}rpc\('reseller_next_invoice_number'[\s\S]{0,700}\.\.\.snapshots\(profile, badge\)/, 'an invoice must look the badge up before taking a number, and keep it')
+has(lib0, /const badge = await badgeNow\(db, reseller\.id, profile\)[\s\S]{0,2500}\/\/ 1\. Claim the amount[\s\S]{0,1500}from_snapshot: snapshots\(profile, badge\)\.from_snapshot/, 'a credit note must look the badge up before claiming or numbering, and keep it')
+has(lib0, /headerStyle: cleanHeaderStyle\(profile\.header_style\),\s*badge,/, 'the badge goes in the issuer snapshot')
+has(lib0, /badge: await badgeForPdf\(f\.badge\)/, 'reseller documents must draw the badge kept on them, not today\'s')
+has(lib0, /const uri = `data:image\/png;base64,\$\{png\.toString\('base64'\)\}`/, 'the badge must reach the PDF as a data URI')
+has(lib0, /if \(profile\?\.show_badge === false\) return null/, 'a reseller who said no must get no badge')
+has(lib0, /show_badge: input\.show_badge !== false/, 'the reseller\'s answer must be saved')
+has(lib0, /for \(const later of \['reminders_on', 'header_style', 'show_badge'\]\)/, 'saving must still work before migration 114')
+{
+  const ui = read('components/reseller/ResellerInvoicing.tsx')
+  has(ui, /Would you like your reseller badge on your invoices\?/, 'the reseller must be asked whether they want the badge')
+  has(ui, /show_badge: showBadge/, 'the answer must be sent when the details are saved')
+  const cfg = read('next.config.js')
+  has(cfg, /'\/api\/reseller\/\*\*': \[[^\]]*'\.\/public\/badges\/reseller-\*\.png'/, 'the badges must travel with the reseller PDF routes')
+  has(cfg, /'\/api\/cron\/trial-reminders': \[[^\]]*'\.\/public\/badges\/reseller-\*\.png'/, 'the badges must travel with the daily run that sends invoices')
+  has(read('supabase/migrations/114_reseller_invoice_badge.sql'), /add column if not exists show_badge boolean not null default true;/, '114 must add show_badge, on by default')
+}
 
 const render = read('lib/pdf/render.ts')
 has(render, /if \(d\.whiteLabel\) return renderPdfTree\(invoiceDocument\(\{ \.\.\.d, stationery: \{ qr: null, swoosh: null \} \}\)\)/, 'render must give a white-label invoice no Cardtly logo or stationery')
@@ -278,7 +334,8 @@ has(lib, /if \(error\?\.code === '23505'\) continue/, 'an already-invoiced perio
 has(read('app/api/cron/trial-reminders/route.ts'), /clientInvoices = await runResellerInvoicing\(admin\)/, 'the daily run must send resellers\' invoices')
 has(read('components/reseller/ResellerPanel.tsx'), /tab === 'billing' && <ResellerInvoicing/, 'the Reseller page must have the Invoice clients tab')
 if (!/check-reseller-invoicing\.mjs/.test(read('package.json'))) bad('prebuild must run this check')
-for (const f of ['lib/reseller-invoicing.ts', 'lib/reseller-invoicing-rules.ts', 'components/reseller/ResellerInvoicing.tsx', 'supabase/migrations/111_reseller_invoicing.sql', 'app/api/reseller/invoicing/route.ts']) {
+for (const f of ['lib/reseller-invoicing.ts', 'lib/reseller-invoicing-rules.ts', 'components/reseller/ResellerInvoicing.tsx', 'supabase/migrations/111_reseller_invoicing.sql', 'app/api/reseller/invoicing/route.ts',
+  'supabase/migrations/114_reseller_invoice_badge.sql']) {
   if (read(f).includes(String.fromCharCode(0x2014))) bad(`${f} has an em dash`)
 }
 
@@ -287,4 +344,4 @@ if (fail) {
   console.error(`check-reseller-invoicing: ${fail} problem${fail === 1 ? '' : 's'}`)
   process.exit(1)
 }
-console.log('check-reseller-invoicing: ok (monthly on the day, yearly on the anniversary, SAST, catch-up without doubles, paused skipped, VAT only when registered, white-label PDF and email, scoped to the reseller, numbers never reused)')
+console.log('check-reseller-invoicing: ok (monthly on the day, yearly on the anniversary, SAST, catch-up without doubles, paused skipped, VAT only when registered, white-label PDF and email, scoped to the reseller, numbers never reused, the badge from Bronze when the reseller says yes)')

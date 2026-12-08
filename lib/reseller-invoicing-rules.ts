@@ -1,4 +1,5 @@
 import { documentTotals, effectiveVatRateBp, lineTotalCents, type DocLine } from './billing-docs'
+import { RESELLER_LEVELS, levelRank, type LevelKey } from './reseller-levels'
 
 // A reseller's invoices to its own clients: the dates and the money.
 //
@@ -187,6 +188,25 @@ export function logoBox(width: number, height: number, style: unknown): { width:
   const maxH = alone ? 72 : 52
   const scale = Math.min(maxW / w, maxH / h)
   return { width: Math.round(w * scale * 10) / 10, height: Math.round(h * scale * 10) / 10 }
+}
+
+// ── The level badge (Andre, 2026-12-08) ─────────────────────────────────────
+// "Can we add that badge to the invoice also, maybe right bottom corner", and
+// "Also ask if you would like your badge on the invoice or not".
+//
+// The one Cardtly mark a reseller's invoice may carry: the badge itself says
+// "Cardtly reseller". From Bronze up, like the public listing, and only when
+// the reseller answers yes (the default). A reseller charging more than
+// Cardtly's own prices may rather not send its clients looking at cardtly.com.
+
+export const INVOICE_BADGE_FROM: LevelKey = 'bronze'
+
+/** The level whose badge goes on an invoice, or null for none. */
+export function invoiceBadge(levelKey: unknown, showBadge: unknown): LevelKey | null {
+  if (showBadge === false) return null
+  const level = RESELLER_LEVELS.find(l => l.key === levelKey)
+  if (!level) return null
+  return levelRank(level.key) >= levelRank(INVOICE_BADGE_FROM) ? level.key : null
 }
 
 // ── Credit notes (Andre, 2026-12-08) ────────────────────────────────────────

@@ -6,11 +6,14 @@ import {
   Loader2, Check, X, Upload, Trash2, FileText, Send, Plus, Pause, Eye, AlertTriangle, Building2, User, BellRing, Undo2,
 } from 'lucide-react'
 import { randCents } from '@/lib/reseller-pricing'
-import { longDate, defaultFirstIssue, randToCents, invoiceTotals, scheduledLine, periodFor, type InvoiceTerm } from '@/lib/reseller-invoicing-rules'
+import { longDate, defaultFirstIssue, randToCents, invoiceTotals, scheduledLine, periodFor, invoiceBadge, type InvoiceTerm } from '@/lib/reseller-invoicing-rules'
+import { levelByKey } from '@/lib/reseller-levels'
+import { LevelBadge } from '@/components/reseller/ResellerLevelCard'
 
 // The reseller's invoices to its own clients (lib/reseller-invoicing). Its
 // company is the issuer: its logo, details and bank account, at the price it
-// sold at. Cardtly sends them on the right dates and never appears on them.
+// sold at. Cardtly sends them on the right dates, and appears on them only
+// as the reseller's level badge, which the reseller can turn off.
 
 interface Billing {
   id: string; billToName: string; billToEmail: string; ccEmails: string | null; contactPerson: string | null
@@ -30,6 +33,8 @@ interface Invoice {
 }
 interface Data {
   ready: boolean; today: string; gaps: string | null; preview?: boolean; remindersReady?: boolean; creditsReady?: boolean
+  /** The badge switch (migration 114) and the reseller's level now. */
+  badgeReady?: boolean; badgeLevel?: string | null
   profile: Record<string, any> | null; clients: Client[]; invoices: Invoice[]
 }
 
@@ -119,6 +124,9 @@ function ProfileSection({ data, onHold, reload, pdfHref }: { data: Data; onHold:
   const p = data.profile || {}
   const [open, setOpen] = useState(!!data.gaps)
   const [remindersOn, setRemindersOn] = useState(p.reminders_on !== false)
+  const [showBadge, setShowBadge] = useState(p.show_badge !== false)
+  // The badge invoices get, whatever the switch says: null below Bronze.
+  const badge = invoiceBadge(data.badgeLevel, true)
   // What heads the invoices and emails: logo and name, logo only, or name only.
   const [headerStyle, setHeaderStyle] = useState<'both' | 'logo' | 'name'>(p.header_style === 'logo' || p.header_style === 'name' ? p.header_style : 'both')
   const [form, setForm] = useState<Record<string, string>>(() => ({
@@ -134,7 +142,7 @@ function ProfileSection({ data, onHold, reload, pdfHref }: { data: Data; onHold:
 
   async function save() {
     setBusy('save')
-    const { ok, data: d } = await post({ action: 'save_profile', profile: { ...form, reminders_on: remindersOn, header_style: headerStyle } })
+    const { ok, data: d } = await post({ action: 'save_profile', profile: { ...form, reminders_on: remindersOn, header_style: headerStyle, show_badge: showBadge } })
     setBusy(null)
     if (!ok) { toast.error(d?.error || 'That did not save'); return }
     toast.success('Your invoice details are saved')
@@ -282,6 +290,34 @@ function ProfileSection({ data, onHold, reload, pdfHref }: { data: Data; onHold:
                   </span>
                 </span>
               </label>
+            )}
+            {data.badgeReady !== false && (
+              <div className="flex items-start gap-3 sm:col-span-2 rounded-xl border border-border p-3">
+                {badge && <LevelBadge levelKey={badge} size={52} locked={!showBadge} />}
+                <div className="flex-1 min-w-0">
+                  <p id="badge-question" className="text-sm font-medium">Would you like your reseller badge on your invoices?</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {badge
+                      ? `Your ${levelByKey(badge).name} badge goes in the bottom-right corner of the invoices and credit notes you issue from now on. It says Cardtly reseller, so choose No if you would rather your clients did not see the Cardtly name.`
+                      : 'It goes in the bottom-right corner of your invoices and credit notes once you reach Bronze.'}
+                  </p>
+                  <div className="flex flex-wrap gap-2 mt-2.5" role="radiogroup" aria-labelledby="badge-question">
+                    {([
+                      [true, 'Yes, show my badge'],
+                      [false, 'No, leave it off'],
+                    ] as const).map(([v, label]) => {
+                      const on = showBadge === v
+                      return (
+                        <button key={label} type="button" role="radio" aria-checked={on} onClick={() => setShowBadge(v)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition ${on ? 'border-transparent' : 'border-border hover:bg-muted'}`}
+                          style={on ? { background: 'hsl(var(--accent) / 0.12)', boxShadow: `inset 0 0 0 1.5px ${accent}` } : undefined}>
+                          {on && <Check className="w-3.5 h-3.5" />}{label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
             )}
           </div>
 

@@ -26,7 +26,7 @@ export async function GET(request: Request) {
     view = await creditDocView(note, inv)
   } else if (url.searchParams.get('preview')) {
     const profile = await getProfile(db, reseller.id)
-    view = await previewView(reseller, profile === 'off' ? null : profile)
+    view = await previewView(db, reseller, profile === 'off' ? null : profile)
   } else {
     const { data: inv } = await db.from('reseller_client_invoices').select('*')
       .eq('id', String(url.searchParams.get('id') || '')).eq('reseller_id', reseller.id).maybeSingle()

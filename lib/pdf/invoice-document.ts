@@ -102,6 +102,10 @@ export interface DocView {
     /** The logo's size in points, at its own shape (logoBox). Without it the
      *  logo is drawn in the standard square. */
     logoBox?: { width: number; height: number } | null
+    /** The reseller's level badge, as a PNG data URI, in the bottom-right
+     *  corner of every page (lib/reseller-invoicing-rules invoiceBadge).
+     *  Only a data URI is drawn: never an address, which the PDF would carry. */
+    badge?: string | null
   } | null
 }
 
@@ -214,6 +218,12 @@ const s: Record<string, Style> = {
   // Anchored to the page edge, not the content margin: on the letterhead it
   // bleeds into the corner, and insetting it would read as a mistake.
   swoosh: { position: 'absolute', right: 0, bottom: 0, width: 100, height: 71 },
+
+  // A reseller's level badge, bottom-right. In the same band as the QR: its
+  // top is 62pt up, inside the page's 64pt bottom padding, so it never lands
+  // on a line item. It starts 94pt from the right edge and the footer line
+  // stops 110pt from it, so the two never touch.
+  badge: { position: 'absolute', right: 44, bottom: 12, width: 50, height: 50 },
 
   // Signatures. A fixed box for the image, so a wide signature and a short one
   // sit on the same line, and the rule under it is where a pen would go on an
@@ -468,6 +478,10 @@ export function invoiceDocument(d: DocView): PdfNode {
       // "scan to pay", and this one goes to a business card.
       d.stationery?.qr
         ? text({ style: s.qrCaption, fixed: true }, 'SCAN TO SAVE OUR DETAILS')
+        : null,
+      // The reseller's level badge (whiteLabel only), on every page.
+      d.whiteLabel?.badge && /^data:image\/png;base64,/.test(d.whiteLabel.badge)
+        ? image({ style: s.badge, src: d.whiteLabel.badge, fixed: true })
         : null,
 
       text({ style: s.footer, fixed: true }, footerText),

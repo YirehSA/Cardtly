@@ -113,6 +113,8 @@ const NON_PERSONAL = {
   // frankfurter.app now only redirects here; the request is the same.
   'api.frankfurter.dev': 'Currency rates for the ZAR price estimate in USD, EUR or GBP. Called server-side with no user data; the visitor\'s country is used on our side to pick a rate and is never sent.',
   'open.er-api.com': 'Same currency lookup, the primary provider. Server-side, no user data.',
+  // lib/reseller-invoicing badgeForPdf, when the deployed copy is missing.
+  'www.cardtly.com': "Cardtly's own site. The server fetches a public reseller badge image from it for a reseller's invoice PDF; nothing about anyone is sent.",
 }
 
 for (const [host, file] of hosts) {
