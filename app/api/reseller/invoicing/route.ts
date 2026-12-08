@@ -3,6 +3,7 @@ import { requireReseller } from '@/lib/reseller'
 import { resellerViewer } from '@/lib/reseller-viewer'
 import {
   invoicingOverview, saveProfile, saveClientBilling, stopClientBilling, sendInvoice, setInvoiceStatus, createOneOff, remindNow,
+  issueCreditNote, sendCreditNote,
 } from '@/lib/reseller-invoicing'
 
 // The reseller's invoices to its own clients (lib/reseller-invoicing). Every
@@ -38,6 +39,11 @@ export async function POST(request: Request) {
       return reply(await sendInvoice(db, reseller, String(body.invoice_id || ''), body.message))
     case 'remind':
       return reply(await remindNow(db, reseller, String(body.invoice_id || '')))
+    // Credit notes (migration 113).
+    case 'credit':
+      return reply(await issueCreditNote(db, reseller, body.credit || {}, user.id))
+    case 'send_credit':
+      return reply(await sendCreditNote(db, reseller, String(body.credit_id || '')))
     case 'set_status':
       return reply(await setInvoiceStatus(db, reseller, String(body.invoice_id || ''), body.to))
     case 'one_off':

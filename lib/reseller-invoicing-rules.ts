@@ -157,6 +157,67 @@ export function invoiceTotals(lines: DocLine[], issuer: { vatNumber?: string | n
   return { ...totals, lines: lines.map(l => ({ ...l, lineTotalCents: lineTotalCents(l) })) }
 }
 
+// ── The top of the invoice (Andre, 2026-12-08) ──────────────────────────────
+// "Make sure it gets the size right. Also give the option to remove the
+// typing. Either display both or just one." The reseller chooses what heads
+// its invoices and emails: its logo and name, the logo alone (for a logo that
+// already carries the name), or the name alone.
+
+export type HeaderStyle = 'both' | 'logo' | 'name'
+
+export function cleanHeaderStyle(raw: unknown): HeaderStyle {
+  return raw === 'logo' || raw === 'name' ? raw : 'both'
+}
+
+/** What is actually shown. A logo-only header with no logo shows the name,
+ *  so an invoice never goes out with nobody's name at the top. */
+export function headerParts(style: unknown, hasLogo: boolean): { logo: boolean; name: boolean } {
+  const s = cleanHeaderStyle(style)
+  if (!hasLogo) return { logo: false, name: true }
+  return { logo: s !== 'name', name: s !== 'logo' }
+}
+
+/** The logo's size on the PDF, in points: its own shape, never stretched,
+ *  fitted inside a box that is larger when the logo stands alone. */
+export function logoBox(width: number, height: number, style: unknown): { width: number; height: number } | null {
+  const w = Number(width), h = Number(height)
+  if (!(w > 0 && h > 0)) return null
+  const alone = cleanHeaderStyle(style) === 'logo'
+  const maxW = alone ? 210 : 150
+  const maxH = alone ? 72 : 52
+  const scale = Math.min(maxW / w, maxH / h)
+  return { width: Math.round(w * scale * 10) / 10, height: Math.round(h * scale * 10) / 10 }
+}
+
+// ── Credit notes (Andre, 2026-12-08) ────────────────────────────────────────
+// The same rules as Cardtly's own (app/api/admin/billing/credit-notes): the
+// amount typed is the gross being taken back, the net is worked back at the
+// INVOICE's VAT rate, and no credit can take an invoice below zero.
+
+/** What can still be credited on an invoice, in cents including VAT. Only an
+ *  issued (numbered) invoice that is not cancelled can be credited. */
+export function creditable(inv: { status: string; number?: string | null; total_cents?: number | null; credited_cents?: number | null }): number {
+  if (!inv.number || inv.status === 'cancelled') return 0
+  return Math.max(0, (Number(inv.total_cents) || 0) - (Number(inv.credited_cents) || 0))
+}
+
+/** What the client still owes on an invoice: nothing once paid, cancelled or
+ *  fully credited. */
+export function outstandingCents(inv: { status: string; total_cents?: number | null; credited_cents?: number | null }): number {
+  if (inv.status === 'paid' || inv.status === 'cancelled' || inv.status === 'credited') return 0
+  return Math.max(0, (Number(inv.total_cents) || 0) - (Number(inv.credited_cents) || 0))
+}
+
+/** A credit note's money from the gross amount, at the invoice's VAT rate. */
+export function creditTotals(grossCents: number, vatRateBp: number, description: string) {
+  const rate = Number.isFinite(vatRateBp) && vatRateBp > 0 ? Math.round(vatRateBp) : 0
+  const gross = Math.max(0, Math.round(Number(grossCents) || 0))
+  const net = rate > 0 ? Math.round(gross / (1 + rate / 10000)) : gross
+  const line = { description, qty: 1, unitPriceCents: net }
+  const totals = documentTotals([line], rate)
+  return { ...totals, lines: [{ ...line, lineTotalCents: lineTotalCents(line) }] }
+}
+
 // ── Payment reminders (Andre, 2026-12-08) ───────────────────────────────────
 // The ladder Cardtly chases its own invoices with (migration 073): days after
 // the due date. The third is the final reminder.
@@ -176,8 +237,9 @@ export function daysBetween(from: string, to: string): number {
  * late), one reminder goes, at the latest rung: a client is never sent two in
  * a day.
  */
-export function reminderDue(inv: { status: string; due_at?: string | null; reminder_stage?: number | null }, today: string): number {
+export function reminderDue(inv: { status: string; due_at?: string | null; reminder_stage?: number | null; total_cents?: number | null; credited_cents?: number | null }, today: string): number {
   if (inv.status !== 'sent' || !inv.due_at || !isDate(inv.due_at)) return 0
+  if (inv.total_cents != null && outstandingCents(inv) === 0) return 0
   const late = daysBetween(inv.due_at, today)
   const reached = REMINDER_LADDER.filter(d => late >= d).length
   return reached > (Number(inv.reminder_stage) || 0) ? reached : 0
@@ -186,10 +248,10 @@ export function reminderDue(inv: { status: string; due_at?: string | null; remin
 export const isFinalReminder = (stage: number) => stage >= REMINDER_LADDER.length
 
 /** What the reseller sees on its list. */
-export type InvoiceDisplay = 'draft' | 'sent' | 'overdue' | 'paid' | 'cancelled'
+export type InvoiceDisplay = 'draft' | 'sent' | 'overdue' | 'paid' | 'cancelled' | 'credited'
 export function displayStatus(inv: { status: string; due_at?: string | null }, today: string): InvoiceDisplay {
   if (inv.status === 'sent' && inv.due_at && inv.due_at < today) return 'overdue'
-  return (['draft', 'sent', 'paid', 'cancelled'].includes(inv.status) ? inv.status : 'draft') as InvoiceDisplay
+  return (['draft', 'sent', 'paid', 'cancelled', 'credited'].includes(inv.status) ? inv.status : 'draft') as InvoiceDisplay
 }
 
 // ── Cleaning what the reseller types ────────────────────────────────────────

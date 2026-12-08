@@ -6,7 +6,8 @@ import { clientState } from '@/lib/reseller-pricing'
 import {
   sastDate, periodFor, defaultFirstIssue, dueDate, scheduledLine, invoiceTotals, longDate, plan,
   cleanInvoiceDay, cleanEmailList, randToCents, cleanText, cleanAccent, isEmail, isDate, addDays, displayStatus,
-  reminderDue, isFinalReminder, daysBetween, REMINDER_LADDER,
+  reminderDue, isFinalReminder, daysBetween, REMINDER_LADDER, creditable, outstandingCents, creditTotals,
+  cleanHeaderStyle, headerParts, logoBox,
   type InvoiceTerm,
 } from '@/lib/reseller-invoicing-rules'
 
@@ -54,6 +55,10 @@ export interface Profile {
   branch_code: string | null; account_type: string | null
   payment_terms_days: number; invoice_prefix: string; next_invoice_number: number
   footer_note: string | null
+  /** Credit note numbering (migration 113). */
+  credit_prefix?: string; next_credit_number?: number
+  /** What heads invoices and emails: logo and name, logo, or name (migration 113). */
+  header_style?: string
   /** Payment reminders on overdue invoices (migration 112). */
   reminders_on?: boolean
 }
@@ -112,6 +117,7 @@ export async function saveProfile(db: any, reseller: Reseller, input: Record<str
     invoice_prefix: prefix.toUpperCase(),
     footer_note: cleanText(input.footer_note, 600),
     reminders_on: input.reminders_on !== false,
+    header_style: cleanHeaderStyle(input.header_style),
     updated_at: new Date().toISOString(),
   }
 
@@ -130,9 +136,11 @@ export async function saveProfile(db: any, reseller: Reseller, input: Record<str
 
   let { error } = await db.from('reseller_billing_profiles').upsert(row, { onConflict: 'reseller_id' })
   // Before migration 112 there is no reminders switch: save the rest.
-  if (error && /reminders_on/.test(error.message || '')) {
-    const { reminders_on: _later, ...rest } = row
-    ;({ error } = await db.from('reseller_billing_profiles').upsert(rest, { onConflict: 'reseller_id' }))
+  // Before migration 112 or 113 a newer column is missing: save the rest.
+  for (const later of ['reminders_on', 'header_style']) {
+    if (!error || !new RegExp(later).test(error.message || '')) continue
+    delete row[later]
+    ;({ error } = await db.from('reseller_billing_profiles').upsert(row, { onConflict: 'reseller_id' }))
   }
   if (error) return missingTable(error) ? fail(NOT_ON, 503) : fail(error.message || 'Could not save.', 500)
   return { ok: true }
@@ -178,10 +186,28 @@ export async function saveLogo(db: any, reseller: Reseller, bytes: Buffer | null
  * a palette, which logos suit); one without becomes a JPEG. PNG and JPEG are
  * what the PDF library can draw, so a WebP upload is converted too.
  */
+/**
+ * The logo with the empty border round it cut off: transparent, white or any
+ * flat colour matching its corner. A logo saved on a big empty canvas would
+ * otherwise sit small inside its box on the invoice (Andre, 2026-12-08: "make
+ * sure it gets the size right"). An image that is all border, or that sharp
+ * cannot trim, is returned as it was.
+ */
+async function trimmedLogo(bytes: Buffer): Promise<Buffer> {
+  const sharp = (await import('sharp')).default
+  try {
+    const out = await sharp(bytes, { failOn: 'error', limitInputPixels: 40_000_000 }).rotate().trim({ threshold: 12 }).toBuffer()
+    const meta = await sharp(out).metadata()
+    return meta.width && meta.height && meta.width >= 8 && meta.height >= 8 ? out : bytes
+  } catch {
+    return bytes
+  }
+}
+
 async function compressLogo(bytes: Buffer): Promise<{ bytes: Buffer; type: string; ext: string } | Fail> {
   try {
     const sharp = (await import('sharp')).default
-    const img = sharp(bytes, { failOn: 'error', limitInputPixels: 40_000_000 }).rotate()
+    const img = sharp(await trimmedLogo(bytes), { failOn: 'error', limitInputPixels: 40_000_000 })
     const meta = await img.metadata()
     const resized = img.resize({ width: LOGO_MAX_PX, height: LOGO_MAX_PX, fit: 'inside', withoutEnlargement: true })
     const out = meta.hasAlpha
@@ -288,6 +314,7 @@ function snapshots(profile: Profile) {
       legalName: profile.legal_name, tradingName: profile.trading_name, regNumber: profile.reg_number,
       vatNumber: profile.vat_number, email: profile.email, phone: profile.phone, address: profile.address,
       website: profile.website, logoUrl: profile.logo_url, accent: profile.accent, footerNote: profile.footer_note,
+      headerStyle: cleanHeaderStyle(profile.header_style),
     },
     bank_snapshot: (profile.bank_name || profile.account_number) ? {
       bankName: profile.bank_name, accountName: profile.account_name || profile.trading_name || profile.legal_name,
@@ -318,7 +345,7 @@ async function issue(db: any, inv: any, profile: Profile): Promise<any | Fail> {
 }
 
 /** The logo as a data URI, so the PDF never depends on fetching it later. */
-async function logoDataUri(url: string | null | undefined): Promise<string | null> {
+async function logoForPdf(url: string | null | undefined): Promise<{ uri: string; width: number; height: number } | null> {
   if (!url || !/^https:\/\//.test(url)) return null
   try {
     const res = await fetch(url)
@@ -326,10 +353,46 @@ async function logoDataUri(url: string | null | undefined): Promise<string | nul
     const buf = Buffer.from(await res.arrayBuffer())
     if (buf.length > MAX_STORED_LOGO_BYTES) return null
     const type = buf[0] === 0x89 ? 'image/png' : buf[0] === 0xff ? 'image/jpeg' : null
-    return type ? `data:${type};base64,${buf.toString('base64')}` : null
+    if (!type) return null
+    // Trimmed (a logo uploaded before trimming existed gets it here too), as
+    // a PNG, with its real width and height so it is drawn at its own shape.
+    const sharp = (await import('sharp')).default
+    const trimmed = await trimmedLogo(buf)
+    const png = trimmed === buf ? buf : await sharp(trimmed).png({ compressionLevel: 9 }).toBuffer()
+    const meta = await sharp(png).metadata()
+    if (!meta.width || !meta.height) return null
+    const outType = png === buf ? type : 'image/png'
+    return { uri: `data:${outType};base64,${png.toString('base64')}`, width: meta.width, height: meta.height }
   } catch {
     return null
   }
+}
+
+/** The issuer block and header of a reseller's PDF, from its snapshot. */
+async function issuerForPdf(f: any): Promise<{ from: DocView['from']; whiteLabel: NonNullable<DocView['whiteLabel']> }> {
+  const logo = await logoForPdf(f.logoUrl)
+  const parts = headerParts(f.headerStyle, !!logo)
+  return {
+    from: {
+      legalName: f.legalName || '', tradingName: f.tradingName || null, regNumber: f.regNumber || null, vatNumber: f.vatNumber || null,
+      email: f.email || null, phone: f.phone || null, address: f.address || null, website: f.website || null,
+      logoUrl: logo?.uri || null,
+    },
+    whiteLabel: {
+      accent: f.accent || null,
+      showLogo: parts.logo, showName: parts.name,
+      logoBox: logo ? logoBox(logo.width, logo.height, f.headerStyle) : null,
+    },
+  }
+}
+
+/** The top of a reseller's email: logo, name, or both, as it chose. */
+function emailHeader(f: any, issuer: string): string {
+  const parts = headerParts(f.headerStyle, !!f.logoUrl)
+  const logo = parts.logo ? `<img src="${esc(f.logoUrl)}" alt="${esc(issuer)}" style="max-height:${parts.name ? 52 : 72}px;max-width:${parts.name ? 180 : 240}px;height:auto;width:auto;display:block">` : ''
+  const name = parts.name ? `<p style="margin:0;font-size:20px;font-weight:700">${esc(issuer)}</p>` : ''
+  if (logo && name) return `<table role="presentation" style="border-collapse:collapse"><tr><td style="padding:0 14px 0 0;vertical-align:middle">${logo}</td><td style="vertical-align:middle">${name}</td></tr></table>`
+  return logo || name
 }
 
 export async function docViewFor(inv: any): Promise<DocView> {
@@ -347,14 +410,9 @@ export async function docViewFor(inv: any): Promise<DocView> {
     // which a two-line note does not need.
     notes: [inv.notes, f.footerNote].filter(Boolean).join('\n\n') || null,
     lines: (inv.lines || []).map((l: any) => ({ description: l.description, qty: l.qty, unitPriceCents: l.unitPriceCents, lineTotalCents: l.lineTotalCents ?? Math.round(l.qty * l.unitPriceCents) })),
-    from: {
-      legalName: f.legalName || '', tradingName: f.tradingName || null, regNumber: f.regNumber || null, vatNumber: f.vatNumber || null,
-      email: f.email || null, phone: f.phone || null, address: f.address || null, website: f.website || null,
-      logoUrl: await logoDataUri(f.logoUrl),
-    },
+    ...(await issuerForPdf(f)),
     to: inv.to_snapshot || { name: 'Client' },
     bank: inv.bank_snapshot || null,
-    whiteLabel: { accent: f.accent || null },
   }
 }
 
@@ -368,6 +426,9 @@ export function resellerInvoiceEmail(inv: any, message?: string | null, reminder
   const to = inv.to_snapshot || {}
   const greeting = to.contactPerson || to.name || 'there'
   const total = formatMoney(inv.total_cents || 0, inv.currency || 'ZAR')
+  // After a credit note, a reminder chases what is left, not the whole invoice.
+  const credited = Number(inv.credited_cents) || 0
+  const stillOwed = credited > 0 ? ` (<strong>${esc(formatMoney(outstandingCents(inv), inv.currency || 'ZAR'))}</strong> still to pay after credits)` : ''
   const bank = inv.bank_snapshot
   const title = documentTitle('invoice', f.vatNumber).toLowerCase().replace(/^\w/, c => c.toUpperCase())
   const accent = /^#[0-9a-f]{6}$/i.test(f.accent || '') ? f.accent : '#111111'
@@ -379,11 +440,11 @@ export function resellerInvoiceEmail(inv: any, message?: string | null, reminder
   const html = `
     <div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:560px;margin:0 auto;padding:28px 24px;color:#111;background:#fff">
       <div style="border-bottom:3px solid ${accent};padding-bottom:14px;margin-bottom:20px">
-        ${f.logoUrl ? `<img src="${esc(f.logoUrl)}" alt="${esc(issuer)}" style="max-height:56px;max-width:200px;display:block">` : `<p style="margin:0;font-size:20px;font-weight:700">${esc(issuer)}</p>`}
+        ${emailHeader(f, issuer)}
       </div>
       <p style="margin:0 0 12px;font-size:15px">Hi ${esc(greeting)},</p>
       ${reminder
-        ? `<p style="margin:0 0 12px;font-size:15px;line-height:1.6">${isFinalReminder(reminder.stage) ? 'This is a final reminder that' : 'A friendly reminder that'} ${esc(title.toLowerCase())} <strong>${esc(inv.number)}</strong> for <strong>${esc(total)}</strong> was due on <strong>${esc(longDate(inv.due_at))}</strong> and is now ${reminder.daysLate} day${reminder.daysLate === 1 ? '' : 's'} overdue. A copy is attached.</p>
+        ? `<p style="margin:0 0 12px;font-size:15px;line-height:1.6">${isFinalReminder(reminder.stage) ? 'This is a final reminder that' : 'A friendly reminder that'} ${esc(title.toLowerCase())} <strong>${esc(inv.number)}</strong> for <strong>${esc(total)}</strong>${stillOwed} was due on <strong>${esc(longDate(inv.due_at))}</strong> and is now ${reminder.daysLate} day${reminder.daysLate === 1 ? '' : 's'} overdue. A copy is attached.</p>
            <p style="margin:0 0 12px;font-size:15px;line-height:1.6">If you have already paid, thank you, and please ignore this reminder.</p>`
         : `<p style="margin:0 0 12px;font-size:15px;line-height:1.6">Please find attached ${esc(title.toLowerCase())} <strong>${esc(inv.number)}</strong> for <strong>${esc(total)}</strong>${inv.due_at ? `, due on <strong>${esc(longDate(inv.due_at))}</strong>` : ''}.</p>`}
       ${message ? `<p style="margin:0 0 12px;font-size:15px;line-height:1.6;white-space:pre-wrap">${esc(message)}</p>` : ''}
@@ -627,9 +688,10 @@ export async function setInvoiceStatus(db: any, reseller: Reseller, id: string, 
     patch = { status: 'paid', paid_at: at }
   } else if (to === 'unpaid') {
     if (inv.status !== 'paid') return { ok: true }
-    patch = { status: inv.sent_at ? 'sent' : 'draft', paid_at: null }
+    patch = { status: creditable(inv) === 0 && (Number(inv.credited_cents) || 0) > 0 ? 'credited' : inv.sent_at ? 'sent' : 'draft', paid_at: null }
   } else if (to === 'cancelled') {
     if (inv.status === 'paid') return fail('That invoice is paid. Mark it unpaid first if that was a mistake.')
+    if ((Number(inv.credited_cents) || 0) > 0) return fail('This invoice has a credit note against it. Credit the rest instead of cancelling it.')
     patch = { status: 'cancelled' }
   } else if (to === 'deleted') {
     // Only a draft that never had a number: anything numbered stays on record.
@@ -685,6 +747,162 @@ export async function createOneOff(db: any, reseller: Reseller, input: Record<st
   return { ok: true, id: draft.id, note: 'Saved as a draft. Check it, then send it.' }
 }
 
+// ── Credit notes (migration 113, Andre 2026-12-08) ──────────────────────────
+//
+// A credit note takes back all or part of an issued invoice, in the reseller's
+// name. ORDER MATTERS, the same pattern as the reminders:
+//   1. the amount is claimed on the invoice, compare-and-set on what had been
+//      credited, so two notes at once can never credit more than the invoice;
+//   2. only then is a number taken and the note written;
+//   3. if writing it fails, the claim is given back.
+// A full credit of an untouched invoice repeats the invoice's own lines; any
+// other credit is one line with the reason. The invoice's VAT rate is used.
+
+export async function issueCreditNote(db: any, reseller: Reseller, input: Record<string, unknown>, actor: string): Promise<{ ok: true; id: string; note: string } | Fail> {
+  const blocked = writable(reseller)
+  if (blocked) return blocked
+  const inv = await ownInvoice(db, reseller, String(input.invoice_id || ''))
+  if (!inv) return fail('That invoice is not one of yours.', 404)
+  const profile = await getProfile(db, reseller.id)
+  if (profile === 'off' || !profile) return fail(NOT_ON, 503)
+  if (!('credit_prefix' in profile)) return fail('Credit notes are not switched on yet. Ask Cardtly.', 503)
+
+  const reason = cleanText(input.reason, 300)
+  if (!reason) return fail('Say why you are crediting this invoice. It is printed on the credit note.')
+  const left = creditable(inv)
+  if (!inv.number) return fail('Only an invoice that has been issued can be credited. Delete the draft instead.')
+  if (left <= 0) return fail(inv.status === 'cancelled' ? 'That invoice is cancelled.' : 'That invoice has already been credited in full.')
+
+  const already = Number(inv.credited_cents) || 0
+  const full = input.full === true
+  let money: { subtotalCents: number; vatRateBp: number; vatCents: number; totalCents: number; lines: any[] }
+  if (full && already === 0) {
+    money = { subtotalCents: inv.subtotal_cents, vatRateBp: inv.vat_rate_bp, vatCents: inv.vat_cents, totalCents: inv.total_cents, lines: inv.lines || [] }
+  } else {
+    const gross = full ? left : randToCents(input.amount)
+    if (gross === null || gross <= 0) return fail('Type the amount to credit, including VAT if you charged it, like 150 or 150.00.')
+    money = creditTotals(gross, Number(inv.vat_rate_bp) || 0, `${reason} (credit against invoice ${inv.number})`)
+  }
+  if (money.totalCents <= 0) return fail('A credit note needs an amount above zero.')
+  if (money.totalCents > left) return fail(`You can credit at most ${formatMoney(left)} on ${inv.number}.`)
+
+  // 1. Claim the amount on the invoice.
+  const now = new Date().toISOString()
+  const { data: claimed, error: cErr } = await db.from('reseller_client_invoices')
+    .update({ credited_cents: already + money.totalCents, updated_at: now })
+    .eq('id', inv.id).eq('reseller_id', reseller.id).eq('credited_cents', already).neq('status', 'cancelled').select('id')
+  if (cErr) return fail(/credited_cents/.test(cErr.message || '') ? 'Credit notes are not switched on yet. Ask Cardtly.' : cErr.message, 503)
+  if (!claimed?.length) return fail('Another credit note was just issued on this invoice. Refresh and try again.', 409)
+  const giveBack = () => db.from('reseller_client_invoices').update({ credited_cents: already, updated_at: new Date().toISOString() })
+    .eq('id', inv.id).eq('credited_cents', already + money.totalCents)
+
+  // 2. Number it and write it.
+  const { data: number, error: nErr } = await db.rpc('reseller_next_credit_number', { p_reseller: reseller.id })
+  if (nErr || !number) { await giveBack(); return fail(nErr?.message || 'Could not number the credit note.', 500) }
+  const { data: note, error: wErr } = await db.from('reseller_credit_notes').insert({
+    reseller_id: reseller.id, invoice_id: inv.id, number, reason,
+    currency: inv.currency || 'ZAR', subtotal_cents: money.subtotalCents, vat_rate_bp: money.vatRateBp,
+    vat_cents: money.vatCents, total_cents: money.totalCents, lines: money.lines,
+    // The issuer as it is now, and the client as the invoice had them.
+    from_snapshot: snapshots(profile).from_snapshot, to_snapshot: inv.to_snapshot, created_by: actor,
+  }).select('*').maybeSingle()
+  if (wErr || !note) { await giveBack(); return fail(wErr?.message || 'Could not write the credit note.', 500) }
+
+  // 3. Fully credited and not paid: settled, so it is never chased.
+  if (creditable({ ...inv, credited_cents: already + money.totalCents }) === 0 && inv.status !== 'paid') {
+    await db.from('reseller_client_invoices').update({ status: 'credited', updated_at: new Date().toISOString() }).eq('id', inv.id).eq('reseller_id', reseller.id)
+  }
+
+  if (input.send === true) {
+    const sent = await sendCreditNote(db, reseller, note.id)
+    if ('error' in sent) return { ok: true, id: note.id, note: `Credit note ${number} issued, but ${sent.error}` }
+    return { ok: true, id: note.id, note: `Credit note ${number} for ${formatMoney(money.totalCents)} sent to ${sent.to}.` }
+  }
+  return { ok: true, id: note.id, note: `Credit note ${number} for ${formatMoney(money.totalCents)} issued. Download it or send it from the invoice.` }
+}
+
+export async function creditDocView(note: any, invoice: any): Promise<DocView> {
+  const f = note.from_snapshot || invoice.from_snapshot || {}
+  return {
+    kind: 'credit_note',
+    number: note.number,
+    issuedAt: note.issued_at,
+    dueAt: null,
+    currency: note.currency || 'ZAR',
+    subtotalCents: note.subtotal_cents || 0, vatRateBp: note.vat_rate_bp || 0, vatCents: note.vat_cents || 0, totalCents: note.total_cents || 0,
+    // Names the invoice it undoes: a credit note nobody can match is no use.
+    notes: `Credit against invoice ${invoice.number}${invoice.issued_at ? ` of ${longDate(String(invoice.issued_at).slice(0, 10))}` : ''}. Reason: ${note.reason}`,
+    lines: (note.lines || []).map((l: any) => ({ description: l.description, qty: l.qty, unitPriceCents: l.unitPriceCents, lineTotalCents: l.lineTotalCents ?? Math.round(l.qty * l.unitPriceCents) })),
+    ...(await issuerForPdf(f)),
+    to: note.to_snapshot || invoice.to_snapshot || { name: 'Client' },
+    // Nobody pays a credit note.
+    bank: null,
+  }
+}
+
+/** The credit note email, in the reseller's name. Nothing in it names Cardtly. */
+export function creditNoteEmail(note: any, invoice: any): { subject: string; html: string; fromName: string } {
+  const f = note.from_snapshot || invoice.from_snapshot || {}
+  const issuer = String(f.tradingName || f.legalName || 'Your supplier')
+  const fromName = issuer.replace(/["<>\\\r\n]/g, '').slice(0, 70) || 'Invoices'
+  const to = note.to_snapshot || invoice.to_snapshot || {}
+  const title = documentTitle('credit_note', f.vatNumber).toLowerCase().replace(/^\w/, c => c.toUpperCase())
+  const accent = /^#[0-9a-f]{6}$/i.test(f.accent || '') ? f.accent : '#111111'
+  const amount = formatMoney(note.total_cents || 0, note.currency || 'ZAR')
+  const owed = outstandingCents(invoice)
+  const footer = [f.legalName, f.regNumber ? `Reg. ${f.regNumber}` : null, f.vatNumber ? `VAT ${f.vatNumber}` : null, f.address].filter(Boolean).map(esc).join(' &middot; ')
+  const html = `
+    <div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:560px;margin:0 auto;padding:28px 24px;color:#111;background:#fff">
+      <div style="border-bottom:3px solid ${accent};padding-bottom:14px;margin-bottom:20px">
+        ${emailHeader(f, issuer)}
+      </div>
+      <p style="margin:0 0 12px;font-size:15px">Hi ${esc(to.contactPerson || to.name || 'there')},</p>
+      <p style="margin:0 0 12px;font-size:15px;line-height:1.6">Please find attached ${esc(title.toLowerCase())} <strong>${esc(note.number)}</strong> for <strong>${esc(amount)}</strong> against invoice <strong>${esc(invoice.number)}</strong>.</p>
+      <p style="margin:0 0 12px;font-size:15px;line-height:1.6">Reason: ${esc(note.reason)}</p>
+      <p style="margin:0 0 12px;font-size:15px;line-height:1.6">${owed > 0 ? `${esc(formatMoney(owed, note.currency || 'ZAR'))} is still to pay on invoice ${esc(invoice.number)}.` : invoice.status === 'paid' ? 'We will be in touch about the refund.' : `Nothing more is owed on invoice ${esc(invoice.number)}.`}</p>
+      <p style="margin:20px 0 0;font-size:15px">Thank you,<br>${esc(issuer)}</p>
+      ${f.email || f.phone ? `<p style="margin:6px 0 0;font-size:13px;color:#666">${[f.email, f.phone].filter(Boolean).map(esc).join(' &middot; ')}</p>` : ''}
+      ${footer ? `<p style="margin:24px 0 0;padding-top:12px;border-top:1px solid #eee;font-size:11px;color:#999">${footer}</p>` : ''}
+    </div>`
+  return { subject: `${title} ${note.number} from ${fromName}`, html, fromName }
+}
+
+/** Email a credit note to the invoice's client, with a copy to the reseller. */
+export async function sendCreditNote(db: any, reseller: Reseller, id: string): Promise<{ ok: true; to: string } | Fail> {
+  const blocked = writable(reseller)
+  if (blocked) return blocked
+  const { data: note } = await db.from('reseller_credit_notes').select('*').eq('id', id).eq('reseller_id', reseller.id).maybeSingle()
+  if (!note) return fail('That credit note is not one of yours.', 404)
+  const { data: invoice } = await db.from('reseller_client_invoices').select('*').eq('id', note.invoice_id).eq('reseller_id', reseller.id).maybeSingle()
+  if (!invoice) return fail('The invoice for that credit note is missing.', 404)
+  const key = process.env.RESEND_API_KEY
+  if (!key) return fail('Email is not configured.', 503)
+  const to = String(note.to_snapshot?.email || invoice.to_snapshot?.email || '').trim()
+  if (!isEmail(to)) return fail('This client has no email address.')
+  const withCopies = await withCc(db, invoice)
+  const ccList = (cleanEmailList(withCopies.billing_cc || '') || []).filter(c => c !== to)
+  const replyTo = isEmail(note.from_snapshot?.email) ? note.from_snapshot.email : null
+  const view = await creditDocView(note, invoice)
+  let pdf: Buffer
+  try { pdf = await renderDocumentPdf(view) } catch (e: any) { return fail(`Could not make the PDF: ${e?.message || 'unknown error'}`, 500) }
+  const { subject, html, fromName } = creditNoteEmail(note, invoice)
+  const { error } = await new Resend(key).emails.send({
+    from: `${fromName} <${INVOICE_SENDER}>`,
+    to,
+    ...(ccList.length ? { cc: ccList } : {}),
+    ...(replyTo ? { replyTo, bcc: [replyTo] } : {}),
+    subject, html,
+    attachments: [{ filename: pdfFilename(view), content: pdf.toString('base64') }],
+  })
+  const at = new Date().toISOString()
+  if (error) {
+    await db.from('reseller_credit_notes').update({ send_error: error.message || 'not sent' }).eq('id', note.id)
+    return fail(`The email did not send: ${error.message || 'unknown error'}`, 502)
+  }
+  await db.from('reseller_credit_notes').update({ sent_at: at, sent_to: to, send_error: null }).eq('id', note.id)
+  return { ok: true, to }
+}
+
 // ── What the reseller's page shows ──────────────────────────────────────────
 
 export async function invoicingOverview(db: any, reseller: Reseller) {
@@ -697,12 +915,23 @@ export async function invoicingOverview(db: any, reseller: Reseller) {
   ])
   const today = sastDate()
   const billingRows = billing.data || []
+  // Credit notes, grouped by invoice. Empty before migration 113.
+  const { data: notes } = await db.from('reseller_credit_notes')
+    .select('id, invoice_id, number, reason, total_cents, issued_at, sent_at, send_error')
+    .eq('reseller_id', reseller.id).order('issued_at', { ascending: true })
+  const creditsByInvoice = new Map<string, any[]>()
+  for (const n of notes || []) {
+    const list = creditsByInvoice.get(n.invoice_id) || []
+    list.push({ id: n.id, number: n.number, reason: n.reason, totalCents: n.total_cents, issuedAt: n.issued_at, sentAt: n.sent_at, sendError: n.send_error })
+    creditsByInvoice.set(n.invoice_id, list)
+  }
   return {
     ready: true as const,
     today,
     profile,
     // No saved details yet: shown, and saving falls back if migration 112 is missing.
     remindersReady: profile ? 'reminders_on' in profile : true,
+    creditsReady: profile ? 'credit_prefix' in profile : false,
     gaps: profileGaps(profile),
     clients: clients.filter(c => !c.offBill).map(c => {
       const b = billingRows.find((r: any) => r.client_kind === c.kind && r.client_id === c.id) || null
@@ -724,6 +953,11 @@ export async function invoicingOverview(db: any, reseller: Reseller) {
       // Null before migration 112.
       reminderStage: typeof i.reminder_stage === 'number' ? i.reminder_stage : null,
       lastRemindedAt: i.last_reminded_at || null,
+      // Credit notes (migration 113). creditable is what can still be credited.
+      creditedCents: Number(i.credited_cents) || 0,
+      creditableCents: creditable(i),
+      outstandingCents: outstandingCents(i),
+      credits: creditsByInvoice.get(i.id) || [],
       nextReminderOn: i.status === 'sent' && i.due_at && typeof i.reminder_stage === 'number' && i.reminder_stage < REMINDER_LADDER.length
         ? addDays(i.due_at, REMINDER_LADDER[i.reminder_stage]) : null,
     })),

@@ -93,7 +93,16 @@ export interface DocView {
    * Cardtly tagline, gradient rule, QR or corner graphic: only the issuer's
    * own name, logo and details. accent colours the rule under the header.
    */
-  whiteLabel?: { accent?: string | null } | null
+  whiteLabel?: {
+    accent?: string | null
+    /** What heads the page: logo and name, the logo alone, or the name alone.
+     *  Worked out by the caller (lib/reseller-invoicing-rules headerParts). */
+    showLogo?: boolean
+    showName?: boolean
+    /** The logo's size in points, at its own shape (logoBox). Without it the
+     *  logo is drawn in the standard square. */
+    logoBox?: { width: number; height: number } | null
+  } | null
 }
 
 // Taken off the letterhead itself rather than picked: these are the exact
@@ -299,11 +308,22 @@ export function invoiceDocument(d: DocView): PdfNode {
       // ── Letterhead ──────────────────────────────────────────────────────
       view({ style: s.between },
         view({ style: [s.row, { alignItems: 'center' }] },
-          d.from.logoUrl ? image({ style: s.logo, src: d.from.logoUrl }) : null,
-          view(null,
-            text({ style: s.brandName }, d.from.tradingName || d.from.legalName),
-            d.whiteLabel ? null : text({ style: s.tagline }, 'YOUR ESSENCE. ONE CONNECTION'),
-          ),
+          // A reseller's header (whiteLabel) draws its logo at the logo's own
+          // shape and can leave out either the logo or the name.
+          d.from.logoUrl && (!d.whiteLabel || d.whiteLabel.showLogo !== false)
+            ? image({
+                style: d.whiteLabel?.logoBox
+                  ? { width: d.whiteLabel.logoBox.width, height: d.whiteLabel.logoBox.height, marginRight: d.whiteLabel.showName === false ? 0 : 12 }
+                  : s.logo,
+                src: d.from.logoUrl,
+              })
+            : null,
+          d.whiteLabel && d.whiteLabel.showName === false && d.from.logoUrl && d.whiteLabel.showLogo !== false
+            ? null
+            : view(null,
+                text({ style: s.brandName }, d.from.tradingName || d.from.legalName),
+                d.whiteLabel ? null : text({ style: s.tagline }, 'YOUR ESSENCE. ONE CONNECTION'),
+              ),
         ),
         view(null,
           text({ style: s.title }, title),

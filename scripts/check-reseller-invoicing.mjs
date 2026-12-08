@@ -125,12 +125,17 @@ has(render, /if \(d\.whiteLabel\) return renderPdfTree\(invoiceDocument\(\{ \.\.
 has(render, /if \(d\.whiteLabel\) return `\$\{kind\}-\$\{d\.number \|\| 'DRAFT'\}\.pdf`/, 'a reseller\'s PDF must not be named Cardtly-Invoice')
 
 const lib = read('lib/reseller-invoicing.ts')
-has(lib, /whiteLabel: \{ accent: f\.accent \|\| null \}/, 'every reseller invoice must render white-label')
+has(lib, /async function issuerForPdf[\s\S]{0,900}whiteLabel: \{\s*accent: f\.accent \|\| null,/, 'every reseller document must render white-label')
+const docFns = (lib.match(/export async function (docViewFor|creditDocView)[\s\S]*?\n\}/g) || [])
+if (docFns.length !== 2) bad('could not find docViewFor and creditDocView')
+for (const fn of docFns) if (!/\.\.\.\(await issuerForPdf\(f\)\)/.test(fn)) bad('every reseller PDF (invoice and credit note) must take its header from issuerForPdf, white-label')
 has(lib, /from: `\$\{fromName\} <\$\{INVOICE_SENDER\}>`/, 'the email must be From the reseller\'s company name')
 has(lib, /\.\.\.\(replyTo \? \{ replyTo, bcc: \[replyTo\] \} : \{\}\)/, 'replies must go to the reseller, with a copy to it')
-const emailFn = (lib.match(/export function resellerInvoiceEmail[\s\S]*?\n\}/) || [''])[0]
-if (!emailFn) bad('could not find resellerInvoiceEmail')
-else if (/cardtly/i.test(emailFn.replace(/\/\/.*$/gm, ''))) bad('the email to a reseller\'s client must not mention Cardtly')
+for (const name of ['resellerInvoiceEmail', 'creditNoteEmail', 'emailHeader']) {
+  const fn = (lib.match(new RegExp(`(export )?function ${name}[\\s\\S]*?\\n\\}`)) || [''])[0]
+  if (!fn) bad(`could not find ${name}`)
+  else if (/cardtly/i.test(fn.replace(/\/\/.*$/gm, ''))) bad(`${name}: an email to a reseller's client must not mention Cardtly`)
+}
 if (/BILLING_CC|hello@cardtly\.com/.test(lib)) bad('a reseller\'s invoices must not be copied to Cardtly\'s billing mailbox')
 
 // ── 4. Scoped to the reseller ───────────────────────────────────────────────
@@ -183,6 +188,73 @@ has(lib, /if \(reminder\) return error \?/, 'a reminder must not overwrite the i
 has(read('app/api/cron/trial-reminders/route.ts'), /reminders: await runResellerReminders\(admin\)/, 'the daily run must send reseller reminders')
 has(route, /case 'remind':\s*return reply\(await remindNow\(db, reseller, String\(body\.invoice_id \|\| ''\)\)\)/, 'the reseller can send a reminder by hand')
 has(lib, /export async function remindNow[\s\S]{0,200}const blocked = writable\(reseller\)[\s\S]{0,120}const inv = await ownInvoice\(db, reseller, id\)/, 'a manual reminder is the reseller\'s own invoice, refused while on hold')
+// ── The top of the invoice, and the logo's size ─────────────────────────────
+eq(R.headerParts('both', true), { logo: true, name: true }, 'logo and name')
+eq(R.headerParts('logo', true), { logo: true, name: false }, 'logo only')
+eq(R.headerParts('name', true), { logo: false, name: true }, 'name only')
+eq(R.headerParts('logo', false), { logo: false, name: true }, 'logo only with no logo still shows the name')
+eq(R.headerParts('nonsense', true), { logo: true, name: true }, 'an unknown choice is logo and name')
+eq(R.logoBox(1600, 400, 'both'), { width: 150, height: 37.5 }, 'a wide logo beside the name keeps its shape')
+eq(R.logoBox(1600, 400, 'logo'), { width: 210, height: 52.5 }, 'a wide logo alone is drawn larger, same shape')
+eq(R.logoBox(800, 800, 'both'), { width: 52, height: 52 }, 'a square logo beside the name')
+eq(R.logoBox(300, 900, 'logo'), { width: 24, height: 72 }, 'a tall logo keeps its shape')
+eq(R.logoBox(0, 100, 'both'), null, 'no size, no box')
+{
+  const base = { ...view, from: { ...view.from, tradingName: 'BrandHeader', logoUrl: 'data:image/png;base64,iVBORw0KGgo=' } }
+  const logoOnly = JSON.stringify(D.invoiceDocument({ ...base, whiteLabel: { showLogo: true, showName: false, logoBox: { width: 210, height: 52.5 } }, stationery: { qr: null, swoosh: null } }))
+  const nameOnly = JSON.stringify(D.invoiceDocument({ ...base, whiteLabel: { showLogo: false, showName: true }, stationery: { qr: null, swoosh: null } }))
+  if (/BrandHeader/.test(logoOnly)) bad('"Logo only" must leave the typed name out of the header')
+  if (!/"width":210/.test(logoOnly) || !/"height":52\.5/.test(logoOnly)) bad('the logo must be drawn at the size worked out for its shape')
+  if (!/BrandHeader/.test(nameOnly)) bad('"Name only" must show the name')
+  if (/iVBORw0KGgo/.test(nameOnly)) bad('"Name only" must leave the logo out')
+}
+has(lib, /const img = sharp\(await trimmedLogo\(bytes\)/, 'an uploaded logo must have its empty border trimmed before it is stored')
+has(lib, /const trimmed = await trimmedLogo\(buf\)/, 'a logo must be trimmed when the PDF is drawn too, for logos uploaded before trimming')
+has(lib, /header_style: cleanHeaderStyle\(input\.header_style\)/, 'the header choice must be saved')
+has(lib, /headerStyle: cleanHeaderStyle\(profile\.header_style\)/, 'the header choice must be snapshotted on each invoice')
+
+// ── Credit notes ────────────────────────────────────────────────────────────
+eq(R.creditable({ status: 'sent', number: 'INV-1', total_cents: 51175, credited_cents: 0 }), 51175, 'an untouched invoice can be credited in full')
+eq(R.creditable({ status: 'paid', number: 'INV-1', total_cents: 51175, credited_cents: 11500 }), 39675, 'what is left after a credit')
+eq(R.creditable({ status: 'draft', number: null, total_cents: 51175, credited_cents: 0 }), 0, 'a draft without a number cannot be credited')
+eq(R.creditable({ status: 'cancelled', number: 'INV-1', total_cents: 51175, credited_cents: 0 }), 0, 'a cancelled invoice cannot be credited')
+eq(R.outstandingCents({ status: 'sent', total_cents: 51175, credited_cents: 11500 }), 39675, 'still to pay after a credit')
+eq(R.outstandingCents({ status: 'credited', total_cents: 51175, credited_cents: 51175 }), 0, 'nothing to pay once fully credited')
+const ct = R.creditTotals(11500, 1500, 'x')
+eq([ct.subtotalCents, ct.vatCents, ct.totalCents], [10000, 1500, 11500], 'a R115 credit at 15% VAT is R100 plus R15')
+eq(R.creditTotals(5000, 0, 'x').totalCents, 5000, 'no VAT, no VAT')
+eq(R.reminderDue({ status: 'sent', due_at: '2026-12-01', reminder_stage: 0, total_cents: 1000, credited_cents: 1000 }, '2026-12-20'), 0, 'a fully credited invoice is never chased')
+eq(R.reminderDue({ status: 'sent', due_at: '2026-12-01', reminder_stage: 0, total_cents: 1000, credited_cents: 400 }, '2026-12-20'), 2, 'a part-credited invoice is still chased')
+eq(R.displayStatus({ status: 'credited', due_at: '2026-12-01' }, '2026-12-20'), 'credited', 'credited is shown as credited, never overdue')
+const issueFn = (lib.match(/export async function issueCreditNote[\s\S]*?\n\}/) || [''])[0]
+if (!issueFn) bad('could not find issueCreditNote')
+else {
+  has(issueFn, /const blocked = writable\(reseller\)[\s\S]{0,100}const inv = await ownInvoice\(db, reseller,/, 'a credit note is on the reseller\'s own invoice, refused while on hold')
+  const claimAt = issueFn.search(/\.eq\('credited_cents', already\)/)
+  const numberAt = issueFn.indexOf("rpc('reseller_next_credit_number'")
+  const writeAt = issueFn.indexOf(".from('reseller_credit_notes').insert(")
+  if (claimAt < 0) bad('a credit must be claimed on the invoice compare-and-set on what had been credited')
+  if (!(claimAt < numberAt && numberAt < writeAt)) bad('a credit must be claimed before it is numbered, and numbered before it is written')
+  has(issueFn, /if \(money\.totalCents > left\) return fail/, 'a credit note can never take an invoice below zero')
+  has(issueFn, /if \(nErr \|\| !number\) \{ await giveBack\(\)/, 'a failed numbering must give the claim back')
+  has(issueFn, /if \(wErr \|\| !note\) \{ await giveBack\(\)/, 'a failed write must give the claim back')
+  has(issueFn, /update\(\{ status: 'credited'/, 'a fully credited invoice must be marked credited')
+  has(issueFn, /if \(!reason\) return fail/, 'a credit note needs a reason')
+}
+has(lib, /if \(\(Number\(inv\.credited_cents\) \|\| 0\) > 0\) return fail\('This invoice has a credit note against it/, 'an invoice with a credit note cannot be cancelled')
+has(lib, /export async function sendCreditNote[\s\S]{0,300}\.eq\('id', id\)\.eq\('reseller_id', reseller\.id\)/, 'a credit note is only sent for the reseller\'s own')
+has(lib, /\/\/ Nobody pays a credit note\.\s*bank: null,/, 'a credit note carries no banking block')
+has(read('app/api/reseller/invoicing/pdf/route.ts'), /from\('reseller_credit_notes'\)\.select\('\*'\)\s*\.eq\('id', String\(url\.searchParams\.get\('credit'\) \|\| ''\)\)\.eq\('reseller_id', reseller\.id\)/, 'a credit note PDF is only served for the reseller\'s own')
+has(route, /case 'credit':\s*return reply\(await issueCreditNote\(db, reseller, body\.credit \|\| \{\}, user\.id\)\)/, 'the reseller can issue a credit note')
+const mig113 = read('supabase/migrations/113_reseller_credit_notes.sql')
+has(mig113, /alter table public\.reseller_credit_notes enable row level security;/, 'RLS on reseller_credit_notes')
+has(mig113, /grant select, insert, update, delete on public\.reseller_credit_notes to service_role;/, 'reseller_credit_notes is for the service role')
+if (/reseller_credit_notes to (anon|authenticated)/.test(mig113)) bad('reseller_credit_notes must not be granted to the browser')
+has(mig113, /revoke all on function public\.reseller_next_credit_number\(uuid\) from public, anon, authenticated;/, 'the credit numbering function must be closed to the browser')
+has(mig113, /references public\.reseller_client_invoices\(id\) on delete restrict/, 'an invoice with a credit note against it can never be deleted')
+has(mig113, /check \(status in \('draft', 'sent', 'paid', 'cancelled', 'credited'\)\)/, 'invoices can be credited')
+has(mig113, /header_style text not null default 'both' check \(header_style in \('both', 'logo', 'name'\)\)/, 'migration 113 must add the header choice')
+
 const mig112 = read('supabase/migrations/112_reseller_invoice_reminders.sql')
 has(mig112, /reminder_stage smallint not null default 0 check \(reminder_stage between 0 and 3\)/, 'migration 112 must add reminder_stage')
 

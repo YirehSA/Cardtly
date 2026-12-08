@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
-  Loader2, Check, X, Upload, Trash2, FileText, Send, Plus, Pause, Eye, AlertTriangle, Building2, User, BellRing,
+  Loader2, Check, X, Upload, Trash2, FileText, Send, Plus, Pause, Eye, AlertTriangle, Building2, User, BellRing, Undo2,
 } from 'lucide-react'
 import { randCents } from '@/lib/reseller-pricing'
 import { longDate, defaultFirstIssue, randToCents, invoiceTotals, scheduledLine, periodFor, type InvoiceTerm } from '@/lib/reseller-invoicing-rules'
@@ -19,14 +19,17 @@ interface Billing {
 }
 interface Client { id: string; kind: 'team' | 'solo'; name: string; seats: number; state: string; email: string | null; term: InvoiceTerm; billing: Billing | null }
 interface Invoice {
-  id: string; number: string | null; status: string; display: 'draft' | 'sent' | 'overdue' | 'paid' | 'cancelled'
+  id: string; number: string | null; status: string; display: 'draft' | 'sent' | 'overdue' | 'paid' | 'cancelled' | 'credited'
   clientName: string; totalCents: number; issuedAt: string | null; dueAt: string | null
   periodStart: string | null; periodEnd: string | null; sentAt: string | null; sendError: string | null; scheduled: boolean
   /** Payment reminders (migration 112): how many went, when, and the next. */
   reminderStage: number | null; lastRemindedAt: string | null; nextReminderOn: string | null
+  /** Credit notes (migration 113). */
+  creditedCents: number; creditableCents: number; outstandingCents: number
+  credits: Array<{ id: string; number: string; reason: string; totalCents: number; issuedAt: string; sentAt: string | null; sendError: string | null }>
 }
 interface Data {
-  ready: boolean; today: string; gaps: string | null; preview?: boolean; remindersReady?: boolean
+  ready: boolean; today: string; gaps: string | null; preview?: boolean; remindersReady?: boolean; creditsReady?: boolean
   profile: Record<string, any> | null; clients: Client[]; invoices: Invoice[]
 }
 
@@ -38,6 +41,7 @@ const STATUS: Record<Invoice['display'], { label: string; tone: string }> = {
   overdue: { label: 'Overdue', tone: '#ef4444' },
   paid: { label: 'Paid', tone: '#22c55e' },
   cancelled: { label: 'Cancelled', tone: '#64748b' },
+  credited: { label: 'Credited', tone: '#0ea5e9' },
 }
 const PROFILE_FIELDS: Array<[string, string, string?, boolean?]> = [
   ['legal_name', 'Registered company name', 'Spark Marketing (Pty) Ltd'],
@@ -115,6 +119,8 @@ function ProfileSection({ data, onHold, reload, pdfHref }: { data: Data; onHold:
   const p = data.profile || {}
   const [open, setOpen] = useState(!!data.gaps)
   const [remindersOn, setRemindersOn] = useState(p.reminders_on !== false)
+  // What heads the invoices and emails: logo and name, logo only, or name only.
+  const [headerStyle, setHeaderStyle] = useState<'both' | 'logo' | 'name'>(p.header_style === 'logo' || p.header_style === 'name' ? p.header_style : 'both')
   const [form, setForm] = useState<Record<string, string>>(() => ({
     ...Object.fromEntries(PROFILE_FIELDS.map(([k]) => [k, p[k] ?? ''])),
     payment_terms_days: String(p.payment_terms_days ?? 7),
@@ -128,7 +134,7 @@ function ProfileSection({ data, onHold, reload, pdfHref }: { data: Data; onHold:
 
   async function save() {
     setBusy('save')
-    const { ok, data: d } = await post({ action: 'save_profile', profile: { ...form, reminders_on: remindersOn } })
+    const { ok, data: d } = await post({ action: 'save_profile', profile: { ...form, reminders_on: remindersOn, header_style: headerStyle } })
     setBusy(null)
     if (!ok) { toast.error(d?.error || 'That did not save'); return }
     toast.success('Your invoice details are saved')
@@ -193,6 +199,36 @@ function ProfileSection({ data, onHold, reload, pdfHref }: { data: Data; onHold:
                 )}
               </div>
             </div>
+          </div>
+
+          <div>
+            <span className="text-xs font-medium text-muted-foreground">Top of your invoices and emails</span>
+            <div className="grid sm:grid-cols-3 gap-2 mt-1.5" role="radiogroup" aria-label="Top of your invoices and emails">
+              {([
+                ['both', 'Logo and name'],
+                ['logo', 'Logo only'],
+                ['name', 'Name only'],
+              ] as const).map(([v, label]) => {
+                const on = headerStyle === v
+                const name = form.trading_name || form.legal_name || 'Your company'
+                return (
+                  <button key={v} type="button" role="radio" aria-checked={on} onClick={() => setHeaderStyle(v)}
+                    disabled={v === 'logo' && !p.logo_url} title={v === 'logo' && !p.logo_url ? 'Upload a logo first' : undefined}
+                    className={`text-left p-3 rounded-xl border transition disabled:opacity-40 ${on ? 'border-transparent' : 'border-border hover:bg-muted'}`}
+                    style={on ? { background: 'hsl(var(--accent) / 0.12)', boxShadow: `inset 0 0 0 1.5px ${accent}` } : undefined}>
+                    <span className="flex items-center gap-2 h-10 rounded-md bg-white px-2 overflow-hidden">
+                      {v !== 'name' && (p.logo_url
+                        // eslint-disable-next-line @next/next/no-img-element
+                        ? <img src={p.logo_url} alt="" className={`object-contain ${v === 'logo' ? 'h-9 max-w-[140px]' : 'h-7 max-w-[70px]'}`} />
+                        : <span className="w-7 h-7 rounded bg-neutral-200" />)}
+                      {v !== 'logo' && <span className="text-[13px] font-bold text-neutral-900 truncate">{name}</span>}
+                    </span>
+                    <span className="block text-xs font-semibold mt-2">{label}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-1.5">Choose Logo only when your logo already shows your name. Your logo keeps its own shape.</p>
           </div>
 
           <div className="grid sm:grid-cols-2 gap-3">
@@ -527,13 +563,75 @@ function OneOffForm({ billing, vatRegistered, onDone }: { billing: Billing; vatR
   )
 }
 
+/** A credit note on one invoice: all of what is left, or part of it. */
+function CreditForm({ invoice, onDone }: { invoice: Invoice; onDone: () => Promise<void> }) {
+  const [full, setFull] = useState(true)
+  const [amount, setAmount] = useState('')
+  const [reason, setReason] = useState('')
+  const [send, setSend] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const left = invoice.creditableCents
+  const cents = full ? left : randToCents(amount)
+
+  async function issue() {
+    const what = full ? `the full ${randCents(left)}` : randCents(cents || 0)
+    if (!confirm(`Issue a credit note for ${what} on ${invoice.number}?${send ? `\n\nIt is emailed to ${invoice.clientName}.` : ''}\n\nA credit note has its own number and cannot be deleted.`)) return
+    setBusy(true)
+    const { ok, data: d } = await post({ action: 'credit', credit: { invoice_id: invoice.id, full, amount, reason, send } })
+    setBusy(false)
+    if (!ok) { toast.error(d?.error || 'That did not work'); return }
+    toast.success(d.note || 'Credit note issued', { duration: 8000 })
+    await onDone()
+  }
+
+  return (
+    <div className="px-4 pb-4 pt-3 space-y-3 border-t border-border bg-muted/20">
+      <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Credit note on {invoice.number}</p>
+      <div className="grid grid-cols-2 gap-2 max-w-md" role="radiogroup" aria-label="How much to credit">
+        {([true, false] as const).map(v => (
+          <button key={String(v)} type="button" role="radio" aria-checked={full === v} onClick={() => setFull(v)}
+            className={`px-3 py-2.5 rounded-xl border text-sm font-semibold transition ${full === v ? 'border-transparent' : 'border-border hover:bg-muted'}`}
+            style={full === v ? { background: 'hsl(var(--accent) / 0.12)', boxShadow: `inset 0 0 0 1.5px ${accent}` } : undefined}>
+            {v ? `All of it (${randCents(left)})` : 'Part of it'}
+          </button>
+        ))}
+      </div>
+      <div className="grid sm:grid-cols-[180px_1fr] gap-3">
+        {!full && (
+          <label className="block">
+            <span className="text-xs font-medium text-muted-foreground">Amount to credit (R)</span>
+            <input className={`${inputClass} mt-1.5`} value={amount} placeholder="150.00" onChange={e => setAmount(e.target.value)} />
+          </label>
+        )}
+        <label className={`block ${full ? 'sm:col-span-2' : ''}`}>
+          <span className="text-xs font-medium text-muted-foreground">Reason, printed on the credit note</span>
+          <input className={`${inputClass} mt-1.5`} value={reason} maxLength={300} placeholder="Two cards cancelled in December" onChange={e => setReason(e.target.value)} />
+        </label>
+      </div>
+      {!full && <p className="text-xs text-muted-foreground">Including VAT if the invoice had VAT. At most {randCents(left)}.</p>}
+      <label className="flex items-center gap-2.5 text-sm">
+        <input type="checkbox" checked={send} onChange={e => setSend(e.target.checked)} className="w-4 h-4" />
+        Email it to {invoice.clientName} now
+      </label>
+      <div className="flex justify-end gap-2">
+        <button type="button" onClick={() => onDone()} className="px-3 py-2 rounded-lg border border-border text-xs font-medium hover:bg-muted transition"><X className="w-3.5 h-3.5 inline mr-1" />Close</button>
+        <button type="button" onClick={issue} disabled={busy || !reason.trim() || !cents || cents > left}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold text-white transition hover:opacity-90 disabled:opacity-40" style={{ background: accent }}>
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Undo2 className="w-4 h-4" />}Issue credit note
+        </button>
+      </div>
+    </div>
+  )
+}
+
 // ── 3. Invoices ─────────────────────────────────────────────────────────────
 
 function InvoicesSection({ data, onHold, reload, pdfHref }: { data: Data; onHold: boolean; reload: () => Promise<void>; pdfHref: (q: string) => string }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [filter, setFilter] = useState<'all' | 'unpaid' | 'draft'>('all')
   const list = data.invoices.filter(i => filter === 'all' ? true : filter === 'draft' ? i.display === 'draft' : (i.display === 'sent' || i.display === 'overdue'))
-  const owed = data.invoices.filter(i => i.display === 'sent' || i.display === 'overdue').reduce((n, i) => n + i.totalCents, 0)
+  const owed = data.invoices.filter(i => i.display === 'sent' || i.display === 'overdue').reduce((n, i) => n + (i.outstandingCents ?? i.totalCents), 0)
+  const [crediting, setCrediting] = useState<string | null>(null)
 
   async function act(i: Invoice, body: Record<string, any>, done: string, question?: string) {
     if (question && !confirm(question)) return
@@ -568,7 +666,8 @@ function InvoicesSection({ data, onHold, reload, pdfHref }: { data: Data; onHold
           {list.map(i => {
             const st = STATUS[i.display]
             return (
-              <div key={i.id} className="p-4 bg-card flex items-center gap-3 flex-wrap">
+              <div key={i.id} className="bg-card">
+              <div className="p-4 flex items-center gap-3 flex-wrap">
                 <div className="flex-1 min-w-[200px]">
                   <div className="flex items-center gap-2 flex-wrap">
                     <p className="font-semibold text-sm tabular-nums">{i.number || 'Draft'}</p>
@@ -591,7 +690,12 @@ function InvoicesSection({ data, onHold, reload, pdfHref }: { data: Data; onHold
                     <p className="text-xs text-amber-500 mt-0.5 inline-flex items-center gap-1"><AlertTriangle className="w-3 h-3" />Not sent: {i.sendError}</p>
                   )}
                 </div>
-                <p className="font-semibold text-sm tabular-nums">{randCents(i.totalCents)}</p>
+                <div className="text-right">
+                  <p className="font-semibold text-sm tabular-nums">{randCents(i.totalCents)}</p>
+                  {i.creditedCents > 0 && (
+                    <p className="text-[11px] text-sky-500 tabular-nums">{randCents(i.creditedCents)} credited{i.outstandingCents > 0 ? ` · ${randCents(i.outstandingCents)} to pay` : ''}</p>
+                  )}
+                </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <a href={pdfHref(`id=${encodeURIComponent(i.id)}`)} target="_blank" rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border text-xs font-medium hover:bg-muted transition">
@@ -624,11 +728,17 @@ function InvoicesSection({ data, onHold, reload, pdfHref }: { data: Data; onHold
                           <Check className="w-3.5 h-3.5" />Paid
                         </button>
                       )}
+                      {data.creditsReady && i.number && i.creditableCents > 0 && (
+                        <button type="button" disabled={!!busy} onClick={() => setCrediting(crediting === i.id ? null : i.id)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border text-xs font-medium hover:bg-muted transition text-sky-600">
+                          <Undo2 className="w-3.5 h-3.5" />Credit
+                        </button>
+                      )}
                       {i.display === 'paid' && (
                         <button type="button" disabled={!!busy} onClick={() => act(i, { action: 'set_status', to: 'unpaid' }, `Invoice ${i.number} marked unpaid`)}
                           className="px-2.5 py-1.5 rounded-lg border border-border text-xs font-medium hover:bg-muted transition">Mark unpaid</button>
                       )}
-                      {i.display !== 'paid' && (i.number ? (
+                      {i.display !== 'paid' && i.display !== 'credited' && i.creditedCents === 0 && (i.number ? (
                         <button type="button" disabled={!!busy} onClick={() => act(i, { action: 'set_status', to: 'cancelled' }, `Invoice ${i.number} cancelled`,
                           `Cancel invoice ${i.number}?\n\nIt stays on record as cancelled, so your numbering has no gaps. Nothing is sent to the client: tell them yourself.`)}
                           className="px-2.5 py-1.5 rounded-lg border border-border text-xs font-medium hover:bg-muted transition text-red-500">Cancel</button>
@@ -639,6 +749,36 @@ function InvoicesSection({ data, onHold, reload, pdfHref }: { data: Data; onHold
                     </>
                   )}
                 </div>
+              </div>
+              {i.credits?.length > 0 && (
+                <div className="px-4 pb-3 space-y-1.5">
+                  {i.credits.map(c => (
+                    <div key={c.id} className="flex items-center gap-2 flex-wrap text-xs rounded-lg bg-muted/40 px-3 py-2">
+                      <Undo2 className="w-3.5 h-3.5 text-sky-500" />
+                      <span className="font-semibold tabular-nums">{c.number}</span>
+                      <span className="tabular-nums">{randCents(c.totalCents)}</span>
+                      <span className="text-muted-foreground flex-1 min-w-[120px] truncate">{c.reason}</span>
+                      <span className="text-muted-foreground">{c.sentAt ? `sent ${longDate(c.sentAt.slice(0, 10))}` : c.sendError ? 'not sent' : 'not sent yet'}</span>
+                      <a href={pdfHref(`credit=${encodeURIComponent(c.id)}`)} target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">PDF</a>
+                      {!onHold && (
+                        <button type="button" disabled={!!busy} className="underline hover:text-foreground disabled:opacity-50"
+                          onClick={async () => {
+                            if (c.sentAt && !confirm(`Send credit note ${c.number} to ${i.clientName} again?`)) return
+                            setBusy(`credit-${c.id}`)
+                            const { ok, data: d } = await post({ action: 'send_credit', credit_id: c.id })
+                            setBusy(null)
+                            if (!ok) { toast.error(d?.error || 'The email did not send'); return }
+                            toast.success(`Credit note ${c.number} sent to ${d.to}`)
+                            await reload()
+                          }}>
+                          {busy === `credit-${c.id}` ? 'Sending' : c.sentAt ? 'Send again' : 'Send'}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {crediting === i.id && <CreditForm invoice={i} onDone={async () => { setCrediting(null); await reload() }} />}
               </div>
             )
           })}
