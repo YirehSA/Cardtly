@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { ArrowRight, Building2, Handshake } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import Navbar from '@/components/marketing/Navbar'
 import Footer from '@/components/marketing/Footer'
 import ResellerDirectory from '@/components/marketing/ResellerDirectory'
@@ -58,7 +58,7 @@ export default async function FindAResellerPage() {
         </div>
       </section>
 
-      <section className="px-6 lg:px-12 xl:px-16 pb-14">
+      <section className="px-6 lg:px-12 xl:px-16 pb-20">
         <div className="max-w-[1200px] mx-auto">
           {resellers.length ? (
             <ResellerDirectory resellers={resellers} />
@@ -75,31 +75,6 @@ export default async function FindAResellerPage() {
               </Link>
             </div>
           )}
-        </div>
-      </section>
-
-      <section className="px-6 lg:px-12 xl:px-16 pb-20">
-        <div className="max-w-[1200px] mx-auto grid gap-4 md:grid-cols-2">
-          <div className="rounded-3xl p-6" style={panel}>
-            <Building2 className="w-6 h-6 mb-3" style={{ color: '#00d4ff' }} aria-hidden="true" />
-            <h2 className="text-lg font-bold mb-1.5">Rather deal with Cardtly directly?</h2>
-            <p className="text-sm leading-relaxed mb-4" style={{ color: muted }}>
-              We set up company teams ourselves as well: every card, your company look, and NFC cards for your people.
-            </p>
-            <Link href="/teams" className="inline-flex items-center gap-1.5 text-sm font-semibold hover:underline">
-              Cardtly for teams <ArrowRight className="w-4 h-4" />
-            </Link>
-          </div>
-          <div className="rounded-3xl p-6" style={panel}>
-            <Handshake className="w-6 h-6 mb-3" style={{ color: '#ec4899' }} aria-hidden="true" />
-            <h2 className="text-lg font-bold mb-1.5">Sell Cardtly in your area</h2>
-            <p className="text-sm leading-relaxed mb-4" style={{ color: muted }}>
-              Agencies, print shops and anyone whose clients need business cards can resell Cardtly at their own price.
-            </p>
-            <Link href="/resellers" className="inline-flex items-center gap-1.5 text-sm font-semibold hover:underline">
-              Become a reseller <ArrowRight className="w-4 h-4" />
-            </Link>
-          </div>
         </div>
       </section>
 
