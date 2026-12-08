@@ -6,6 +6,7 @@ import { clientState } from '@/lib/reseller-pricing'
 import {
   sastDate, periodFor, defaultFirstIssue, dueDate, scheduledLine, invoiceTotals, longDate, plan,
   cleanInvoiceDay, cleanEmailList, randToCents, cleanText, cleanAccent, isEmail, isDate, addDays, displayStatus,
+  reminderDue, isFinalReminder, daysBetween, REMINDER_LADDER,
   type InvoiceTerm,
 } from '@/lib/reseller-invoicing-rules'
 
@@ -31,7 +32,11 @@ import {
 
 export const INVOICE_SENDER = 'invoices@cardtly.com'
 const LOGO_BUCKET = 'company-logos'
-const MAX_LOGO_BYTES = 1024 * 1024
+// Up to 2 MB may be uploaded (Andre, 2026-12-08); what is stored is shrunk
+// to at most 800px a side and recompressed, so it is usually well under 200 KB.
+export const MAX_LOGO_UPLOAD_BYTES = 2 * 1024 * 1024
+const MAX_STORED_LOGO_BYTES = 1024 * 1024
+const LOGO_MAX_PX = 800
 const MAX_LINES = 20
 const NOT_ON = 'Invoicing your clients is not switched on yet. Ask Cardtly.'
 
@@ -49,6 +54,8 @@ export interface Profile {
   branch_code: string | null; account_type: string | null
   payment_terms_days: number; invoice_prefix: string; next_invoice_number: number
   footer_note: string | null
+  /** Payment reminders on overdue invoices (migration 112). */
+  reminders_on?: boolean
 }
 
 export async function getProfile(db: any, resellerId: string): Promise<Profile | null | 'off'> {
@@ -104,6 +111,7 @@ export async function saveProfile(db: any, reseller: Reseller, input: Record<str
     payment_terms_days: terms,
     invoice_prefix: prefix.toUpperCase(),
     footer_note: cleanText(input.footer_note, 600),
+    reminders_on: input.reminders_on !== false,
     updated_at: new Date().toISOString(),
   }
 
@@ -120,7 +128,12 @@ export async function saveProfile(db: any, reseller: Reseller, input: Record<str
     row.next_invoice_number = n
   }
 
-  const { error } = await db.from('reseller_billing_profiles').upsert(row, { onConflict: 'reseller_id' })
+  let { error } = await db.from('reseller_billing_profiles').upsert(row, { onConflict: 'reseller_id' })
+  // Before migration 112 there is no reminders switch: save the rest.
+  if (error && /reminders_on/.test(error.message || '')) {
+    const { reminders_on: _later, ...rest } = row
+    ;({ error } = await db.from('reseller_billing_profiles').upsert(rest, { onConflict: 'reseller_id' }))
+  }
   if (error) return missingTable(error) ? fail(NOT_ON, 503) : fail(error.message || 'Could not save.', 500)
   return { ok: true }
 }
@@ -138,13 +151,17 @@ export async function saveLogo(db: any, reseller: Reseller, bytes: Buffer | null
     if (current) await db.from('reseller_billing_profiles').update({ logo_url: null, updated_at: new Date().toISOString() }).eq('reseller_id', reseller.id)
     return { ok: true, url: null }
   }
-  if (bytes.length > MAX_LOGO_BYTES) return fail('That logo is over 1 MB. Save a smaller PNG or JPG.')
+  if (bytes.length > MAX_LOGO_UPLOAD_BYTES) return fail('That logo is over 2 MB. Save a smaller PNG, JPG or WebP.')
   const png = bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
   const jpg = bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
-  if (!png && !jpg) return fail('Upload your logo as a PNG or JPG.')
+  const webp = bytes.length > 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP'
+  if (!png && !jpg && !webp) return fail('Upload your logo as a PNG, JPG or WebP.')
 
-  const path = `resellers/${reseller.id}/invoice-logo-${Date.now()}.${png ? 'png' : 'jpg'}`
-  const { error: upErr } = await db.storage.from(LOGO_BUCKET).upload(path, bytes, { contentType: png ? 'image/png' : 'image/jpeg', upsert: false })
+  const small = await compressLogo(bytes)
+  if ('error' in small) return small
+
+  const path = `resellers/${reseller.id}/invoice-logo-${Date.now()}.${small.ext}`
+  const { error: upErr } = await db.storage.from(LOGO_BUCKET).upload(path, small.bytes, { contentType: small.type, upsert: false })
   if (upErr) return fail(`Could not upload the logo: ${upErr.message}`, 500)
   const url = db.storage.from(LOGO_BUCKET).getPublicUrl(path)?.data?.publicUrl || null
 
@@ -153,6 +170,28 @@ export async function saveLogo(db: any, reseller: Reseller, bytes: Buffer | null
     : await db.from('reseller_billing_profiles').insert({ reseller_id: reseller.id, legal_name: reseller.name, email: reseller.email, logo_url: url })
   if (error) return fail(error.message || 'Could not save the logo.', 500)
   return { ok: true, url }
+}
+
+/**
+ * The logo as it is stored: at most 800px a side, never enlarged, turned the
+ * right way up, and recompressed. A logo with transparency stays a PNG (cut to
+ * a palette, which logos suit); one without becomes a JPEG. PNG and JPEG are
+ * what the PDF library can draw, so a WebP upload is converted too.
+ */
+async function compressLogo(bytes: Buffer): Promise<{ bytes: Buffer; type: string; ext: string } | Fail> {
+  try {
+    const sharp = (await import('sharp')).default
+    const img = sharp(bytes, { failOn: 'error', limitInputPixels: 40_000_000 }).rotate()
+    const meta = await img.metadata()
+    const resized = img.resize({ width: LOGO_MAX_PX, height: LOGO_MAX_PX, fit: 'inside', withoutEnlargement: true })
+    const out = meta.hasAlpha
+      ? { bytes: await resized.png({ compressionLevel: 9, palette: true, quality: 90, effort: 8 }).toBuffer(), type: 'image/png', ext: 'png' }
+      : { bytes: await resized.flatten({ background: '#ffffff' }).jpeg({ quality: 85, mozjpeg: true }).toBuffer(), type: 'image/jpeg', ext: 'jpg' }
+    if (out.bytes.length > MAX_STORED_LOGO_BYTES) return fail('That logo is still too large after shrinking it. Try a simpler image.')
+    return out
+  } catch {
+    return fail('That file could not be read as an image. Save it as a PNG or JPG and try again.')
+  }
 }
 
 // ── Clients ─────────────────────────────────────────────────────────────────
@@ -285,7 +324,7 @@ async function logoDataUri(url: string | null | undefined): Promise<string | nul
     const res = await fetch(url)
     if (!res.ok) return null
     const buf = Buffer.from(await res.arrayBuffer())
-    if (buf.length > MAX_LOGO_BYTES) return null
+    if (buf.length > MAX_STORED_LOGO_BYTES) return null
     const type = buf[0] === 0x89 ? 'image/png' : buf[0] === 0xff ? 'image/jpeg' : null
     return type ? `data:${type};base64,${buf.toString('base64')}` : null
   } catch {
@@ -322,7 +361,7 @@ export async function docViewFor(inv: any): Promise<DocView> {
 const esc = (v: unknown) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 /** The email, in the reseller's name. Nothing in it names Cardtly. */
-export function resellerInvoiceEmail(inv: any, message?: string | null): { subject: string; html: string; fromName: string } {
+export function resellerInvoiceEmail(inv: any, message?: string | null, reminder?: { stage: number; daysLate: number } | null): { subject: string; html: string; fromName: string } {
   const f = inv.from_snapshot || {}
   const issuer = String(f.tradingName || f.legalName || 'Your supplier')
   const fromName = issuer.replace(/["<>\\\r\n]/g, '').slice(0, 70) || 'Invoices'
@@ -343,18 +382,24 @@ export function resellerInvoiceEmail(inv: any, message?: string | null): { subje
         ${f.logoUrl ? `<img src="${esc(f.logoUrl)}" alt="${esc(issuer)}" style="max-height:56px;max-width:200px;display:block">` : `<p style="margin:0;font-size:20px;font-weight:700">${esc(issuer)}</p>`}
       </div>
       <p style="margin:0 0 12px;font-size:15px">Hi ${esc(greeting)},</p>
-      <p style="margin:0 0 12px;font-size:15px;line-height:1.6">Please find attached ${esc(title.toLowerCase())} <strong>${esc(inv.number)}</strong> for <strong>${esc(total)}</strong>${inv.due_at ? `, due on <strong>${esc(longDate(inv.due_at))}</strong>` : ''}.</p>
+      ${reminder
+        ? `<p style="margin:0 0 12px;font-size:15px;line-height:1.6">${isFinalReminder(reminder.stage) ? 'This is a final reminder that' : 'A friendly reminder that'} ${esc(title.toLowerCase())} <strong>${esc(inv.number)}</strong> for <strong>${esc(total)}</strong> was due on <strong>${esc(longDate(inv.due_at))}</strong> and is now ${reminder.daysLate} day${reminder.daysLate === 1 ? '' : 's'} overdue. A copy is attached.</p>
+           <p style="margin:0 0 12px;font-size:15px;line-height:1.6">If you have already paid, thank you, and please ignore this reminder.</p>`
+        : `<p style="margin:0 0 12px;font-size:15px;line-height:1.6">Please find attached ${esc(title.toLowerCase())} <strong>${esc(inv.number)}</strong> for <strong>${esc(total)}</strong>${inv.due_at ? `, due on <strong>${esc(longDate(inv.due_at))}</strong>` : ''}.</p>`}
       ${message ? `<p style="margin:0 0 12px;font-size:15px;line-height:1.6;white-space:pre-wrap">${esc(message)}</p>` : ''}
       ${bankRows ? `<p style="margin:18px 0 6px;font-size:13px;font-weight:700">How to pay</p><table style="font-size:13px;border-collapse:collapse">${bankRows}</table>` : ''}
       <p style="margin:20px 0 0;font-size:15px">Thank you,<br>${esc(issuer)}</p>
       ${f.email || f.phone ? `<p style="margin:6px 0 0;font-size:13px;color:#666">${[f.email, f.phone].filter(Boolean).map(esc).join(' &middot; ')}</p>` : ''}
       ${footer ? `<p style="margin:24px 0 0;padding-top:12px;border-top:1px solid #eee;font-size:11px;color:#999">${footer}</p>` : ''}
     </div>`
-  return { subject: `${title} ${inv.number} from ${fromName}`, html, fromName }
+  const subject = reminder
+    ? `${isFinalReminder(reminder.stage) ? 'Final reminder' : 'Reminder'}: ${title.toLowerCase()} ${inv.number} from ${fromName} is overdue`
+    : `${title} ${inv.number} from ${fromName}`
+  return { subject, html, fromName }
 }
 
 /** Email an issued invoice. Marks it sent only once the email went. */
-async function deliver(db: any, inv: any, message?: string | null): Promise<{ ok: true; to: string } | Fail> {
+async function deliver(db: any, inv: any, message?: string | null, reminder?: { stage: number; daysLate: number } | null): Promise<{ ok: true; to: string } | Fail> {
   const key = process.env.RESEND_API_KEY
   if (!key) return fail('Email is not configured.', 503)
   const to = String(inv.to_snapshot?.email || '').trim()
@@ -364,7 +409,7 @@ async function deliver(db: any, inv: any, message?: string | null): Promise<{ ok
   let pdf: Buffer
   const view = await docViewFor(inv)
   try { pdf = await renderDocumentPdf(view) } catch (e: any) { return fail(`Could not make the PDF: ${e?.message || 'unknown error'}`, 500) }
-  const { subject, html, fromName } = resellerInvoiceEmail(inv, message)
+  const { subject, html, fromName } = resellerInvoiceEmail(inv, message, reminder)
   const { error } = await new Resend(key).emails.send({
     from: `${fromName} <${INVOICE_SENDER}>`,
     to,
@@ -376,6 +421,8 @@ async function deliver(db: any, inv: any, message?: string | null): Promise<{ ok
     attachments: [{ filename: pdfFilename(view), content: pdf.toString('base64') }],
   })
   const at = new Date().toISOString()
+  // A reminder is recorded by its caller (the stage), not as a send.
+  if (reminder) return error ? fail(`The reminder did not send: ${error.message || 'unknown error'}`, 502) : { ok: true, to }
   if (error) {
     await db.from('reseller_client_invoices').update({ send_error: error.message || 'not sent', updated_at: at }).eq('id', inv.id)
     return fail(`The email did not send: ${error.message || 'unknown error'}`, 502)
@@ -390,6 +437,58 @@ async function withCc(db: any, inv: any): Promise<any> {
   if (!inv.billing_id) return inv
   const { data: b } = await db.from('reseller_client_billing').select('cc_emails').eq('id', inv.billing_id).maybeSingle()
   return { ...inv, billing_cc: b?.cc_emails || '' }
+}
+
+/**
+ * One reminder about one invoice. The stage is claimed first, compare-and-set
+ * on the stage it was read at, so a second run (or a second click) finds it
+ * taken and sends nothing. If the email fails, the stage is given back and the
+ * next run tries again.
+ */
+async function remind(db: any, inv: any, stage: number, today: string): Promise<{ ok: true; to: string } | Fail> {
+  const from = Number(inv.reminder_stage) || 0
+  const at = new Date().toISOString()
+  const { data: claimed, error } = await db.from('reseller_client_invoices')
+    .update({ reminder_stage: stage, last_reminded_at: at, updated_at: at })
+    .eq('id', inv.id).eq('reminder_stage', from).eq('status', 'sent').select('id')
+  if (error) return fail(/reminder_stage/.test(error.message || '') ? 'Payment reminders need Cardtly to finish switching them on.' : error.message, 503)
+  if (!claimed?.length) return fail('A reminder for this invoice has just gone, or it is no longer unpaid.', 409)
+  const sent = await deliver(db, await withCc(db, inv), null, { stage, daysLate: Math.max(0, daysBetween(inv.due_at, today)) })
+  if ('error' in sent) {
+    await db.from('reseller_client_invoices').update({ reminder_stage: from, last_reminded_at: inv.last_reminded_at || null })
+      .eq('id', inv.id).eq('reminder_stage', stage)
+  }
+  return sent
+}
+
+/** The daily run: a reminder for every overdue invoice whose next rung has
+ *  come, for each reseller that has reminders on and is not ended. */
+export async function runResellerReminders(db: any, now = new Date()): Promise<{ sent: number; problems: string[] }> {
+  const out = { sent: 0, problems: [] as string[] }
+  const today = sastDate(now)
+  const { data: invoices, error } = await db.from('reseller_client_invoices').select('*')
+    .eq('status', 'sent').lt('due_at', addDays(today, -(REMINDER_LADDER[0] - 1))).lt('reminder_stage', REMINDER_LADDER.length)
+  // Before migration 111 or 112 there is nothing to chase.
+  if (error) { if (!missingTable(error) && !/reminder_stage/.test(error.message || '')) out.problems.push(`could not read reseller invoices: ${error.message}`); return out }
+  const resellers = new Map<string, any>()
+  const profiles = new Map<string, any>()
+  for (const inv of invoices || []) {
+    const stage = reminderDue(inv, today)
+    if (!stage) continue
+    if (!resellers.has(inv.reseller_id)) {
+      const { data: r } = await db.from('resellers').select('id, name, status').eq('id', inv.reseller_id).maybeSingle()
+      resellers.set(inv.reseller_id, r || null)
+      const p = await getProfile(db, inv.reseller_id)
+      profiles.set(inv.reseller_id, p === 'off' ? null : p)
+    }
+    const r = resellers.get(inv.reseller_id)
+    const p = profiles.get(inv.reseller_id)
+    if (!r || r.status === 'ended' || !p || p.reminders_on === false) continue
+    const sent = await remind(db, inv, stage, today)
+    if ('error' in sent) out.problems.push(`${r.name} ${inv.number}: ${sent.error}`)
+    else out.sent++
+  }
+  return out
 }
 
 /** Every invoice that is due for one client, up to today. Catches up on any
@@ -501,6 +600,20 @@ export async function sendInvoice(db: any, reseller: Reseller, id: string, messa
   return 'error' in sent ? sent : { ok: true, to: sent.to, number: inv.number }
 }
 
+export async function remindNow(db: any, reseller: Reseller, id: string): Promise<{ ok: true; to: string; stage: number } | Fail> {
+  const blocked = writable(reseller)
+  if (blocked) return blocked
+  const inv = await ownInvoice(db, reseller, id)
+  if (!inv) return fail('That invoice is not one of yours.', 404)
+  if (inv.status !== 'sent') return fail('Only a sent, unpaid invoice can be chased.')
+  const today = sastDate()
+  if (!inv.due_at || inv.due_at >= today) return fail(`That invoice is not overdue yet: it is due on ${longDate(inv.due_at)}.`)
+  const done = Number(inv.reminder_stage) || 0
+  if (done >= REMINDER_LADDER.length) return fail('The final reminder has already gone. Contact the client yourself.')
+  const sent = await remind(db, inv, done + 1, today)
+  return 'error' in sent ? sent : { ok: true, to: sent.to, stage: done + 1 }
+}
+
 export async function setInvoiceStatus(db: any, reseller: Reseller, id: string, to: unknown): Promise<{ ok: true } | Fail> {
   const blocked = writable(reseller)
   if (blocked) return blocked
@@ -588,6 +701,8 @@ export async function invoicingOverview(db: any, reseller: Reseller) {
     ready: true as const,
     today,
     profile,
+    // No saved details yet: shown, and saving falls back if migration 112 is missing.
+    remindersReady: profile ? 'reminders_on' in profile : true,
     gaps: profileGaps(profile),
     clients: clients.filter(c => !c.offBill).map(c => {
       const b = billingRows.find((r: any) => r.client_kind === c.kind && r.client_id === c.id) || null
@@ -606,6 +721,11 @@ export async function invoicingOverview(db: any, reseller: Reseller) {
       clientName: i.to_snapshot?.name || 'Client', totalCents: i.total_cents, issuedAt: i.issued_at, dueAt: i.due_at,
       periodStart: i.period_start, periodEnd: i.period_end, sentAt: i.sent_at, sendError: i.send_error,
       scheduled: !!i.period_start,
+      // Null before migration 112.
+      reminderStage: typeof i.reminder_stage === 'number' ? i.reminder_stage : null,
+      lastRemindedAt: i.last_reminded_at || null,
+      nextReminderOn: i.status === 'sent' && i.due_at && typeof i.reminder_stage === 'number' && i.reminder_stage < REMINDER_LADDER.length
+        ? addDays(i.due_at, REMINDER_LADDER[i.reminder_stage]) : null,
     })),
   }
 }

@@ -157,6 +157,34 @@ export function invoiceTotals(lines: DocLine[], issuer: { vatNumber?: string | n
   return { ...totals, lines: lines.map(l => ({ ...l, lineTotalCents: lineTotalCents(l) })) }
 }
 
+// ── Payment reminders (Andre, 2026-12-08) ───────────────────────────────────
+// The ladder Cardtly chases its own invoices with (migration 073): days after
+// the due date. The third is the final reminder.
+export const REMINDER_LADDER = [3, 14, 30] as const
+
+/** Whole days from `from` to `to`; negative when `to` is earlier. */
+export function daysBetween(from: string, to: string): number {
+  const a = parse(from), b = parse(to)
+  if (!a || !b) return 0
+  return Math.round((Date.UTC(b.y, b.m - 1, b.d) - Date.UTC(a.y, a.m - 1, a.d)) / 86400000)
+}
+
+/**
+ * The reminder an invoice is due today: its stage (1 to 3), or 0 for none.
+ * Only a sent, unpaid invoice past its due date is chased. When several rungs
+ * have passed since the last reminder (a missed run, or reminders switched on
+ * late), one reminder goes, at the latest rung: a client is never sent two in
+ * a day.
+ */
+export function reminderDue(inv: { status: string; due_at?: string | null; reminder_stage?: number | null }, today: string): number {
+  if (inv.status !== 'sent' || !inv.due_at || !isDate(inv.due_at)) return 0
+  const late = daysBetween(inv.due_at, today)
+  const reached = REMINDER_LADDER.filter(d => late >= d).length
+  return reached > (Number(inv.reminder_stage) || 0) ? reached : 0
+}
+
+export const isFinalReminder = (stage: number) => stage >= REMINDER_LADDER.length
+
 /** What the reseller sees on its list. */
 export type InvoiceDisplay = 'draft' | 'sent' | 'overdue' | 'paid' | 'cancelled'
 export function displayStatus(inv: { status: string; due_at?: string | null }, today: string): InvoiceDisplay {

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
-  Loader2, Check, X, Upload, Trash2, FileText, Send, Plus, Pause, Eye, AlertTriangle, Building2, User,
+  Loader2, Check, X, Upload, Trash2, FileText, Send, Plus, Pause, Eye, AlertTriangle, Building2, User, BellRing,
 } from 'lucide-react'
 import { randCents } from '@/lib/reseller-pricing'
 import { longDate, defaultFirstIssue, randToCents, invoiceTotals, scheduledLine, periodFor, type InvoiceTerm } from '@/lib/reseller-invoicing-rules'
@@ -22,9 +22,11 @@ interface Invoice {
   id: string; number: string | null; status: string; display: 'draft' | 'sent' | 'overdue' | 'paid' | 'cancelled'
   clientName: string; totalCents: number; issuedAt: string | null; dueAt: string | null
   periodStart: string | null; periodEnd: string | null; sentAt: string | null; sendError: string | null; scheduled: boolean
+  /** Payment reminders (migration 112): how many went, when, and the next. */
+  reminderStage: number | null; lastRemindedAt: string | null; nextReminderOn: string | null
 }
 interface Data {
-  ready: boolean; today: string; gaps: string | null; preview?: boolean
+  ready: boolean; today: string; gaps: string | null; preview?: boolean; remindersReady?: boolean
   profile: Record<string, any> | null; clients: Client[]; invoices: Invoice[]
 }
 
@@ -112,6 +114,7 @@ export default function ResellerInvoicing({ onHold, previewOf }: { onHold: boole
 function ProfileSection({ data, onHold, reload, pdfHref }: { data: Data; onHold: boolean; reload: () => Promise<void>; pdfHref: (q: string) => string }) {
   const p = data.profile || {}
   const [open, setOpen] = useState(!!data.gaps)
+  const [remindersOn, setRemindersOn] = useState(p.reminders_on !== false)
   const [form, setForm] = useState<Record<string, string>>(() => ({
     ...Object.fromEntries(PROFILE_FIELDS.map(([k]) => [k, p[k] ?? ''])),
     payment_terms_days: String(p.payment_terms_days ?? 7),
@@ -125,7 +128,7 @@ function ProfileSection({ data, onHold, reload, pdfHref }: { data: Data; onHold:
 
   async function save() {
     setBusy('save')
-    const { ok, data: d } = await post({ action: 'save_profile', profile: form })
+    const { ok, data: d } = await post({ action: 'save_profile', profile: { ...form, reminders_on: remindersOn } })
     setBusy(null)
     if (!ok) { toast.error(d?.error || 'That did not save'); return }
     toast.success('Your invoice details are saved')
@@ -174,9 +177,9 @@ function ProfileSection({ data, onHold, reload, pdfHref }: { data: Data; onHold:
                 : <span className="text-[11px] text-neutral-400">No logo</span>}
             </div>
             <div className="space-y-2">
-              <p className="text-xs text-muted-foreground">Your logo on every invoice and email. PNG or JPG, up to 1 MB.</p>
+              <p className="text-xs text-muted-foreground">Your logo on every invoice and email. PNG, JPG or WebP, up to 2 MB. We shrink it for you.</p>
               <div className="flex gap-2 flex-wrap">
-                <input ref={fileRef} type="file" accept="image/png,image/jpeg" className="hidden"
+                <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden"
                   onChange={e => { upload(e.target.files?.[0] || null); e.target.value = '' }} />
                 <button type="button" disabled={onHold || busy === 'logo'} onClick={() => fileRef.current?.click()}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-border text-xs font-medium hover:bg-muted transition disabled:opacity-50">
@@ -232,6 +235,18 @@ function ProfileSection({ data, onHold, reload, pdfHref }: { data: Data; onHold:
                 placeholder="Payment is due within 7 days. Please use the invoice number as your reference."
                 onChange={e => setForm(f => ({ ...f, footer_note: e.target.value }))} />
             </label>
+            {data.remindersReady !== false && (
+              <label className="flex items-start gap-2.5 sm:col-span-2 rounded-xl border border-border p-3">
+                <input type="checkbox" checked={remindersOn} onChange={e => setRemindersOn(e.target.checked)} className="w-4 h-4 mt-0.5" />
+                <span className="text-sm">
+                  <span className="font-medium inline-flex items-center gap-1.5"><BellRing className="w-3.5 h-3.5" />Send payment reminders</span>
+                  <span className="block text-xs text-muted-foreground mt-0.5">
+                    In your name, 3, 14 and 30 days after an invoice is due (the last one marked final), with the invoice attached.
+                    Mark invoices paid when the money comes in, so a client who has paid is never reminded.
+                  </span>
+                </span>
+              </label>
+            )}
           </div>
 
           <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -526,7 +541,7 @@ function InvoicesSection({ data, onHold, reload, pdfHref }: { data: Data; onHold
     const { ok, data: d } = await post({ ...body, invoice_id: i.id })
     setBusy(null)
     if (!ok) { toast.error(d?.error || 'That did not work'); return }
-    toast.success(body.action === 'send' ? `Invoice ${d.number} sent to ${d.to}` : done)
+    toast.success(body.action === 'send' ? `Invoice ${d.number} sent to ${d.to}` : body.action === 'remind' ? `Reminder ${d.stage} of 3 sent to ${d.to}` : done)
     await reload()
   }
 
@@ -565,6 +580,13 @@ function InvoicesSection({ data, onHold, reload, pdfHref }: { data: Data; onHold
                     {i.issuedAt ? ` · issued ${longDate(i.issuedAt.slice(0, 10))}` : ''}
                     {i.dueAt && (i.display === 'sent' || i.display === 'overdue') ? ` · due ${longDate(i.dueAt)}` : ''}
                   </p>
+                  {(i.lastRemindedAt || (i.nextReminderOn && i.display === 'overdue')) && (
+                    <p className="text-xs text-muted-foreground mt-0.5 inline-flex items-center gap-1">
+                      <BellRing className="w-3 h-3" />
+                      {i.lastRemindedAt ? `Reminder ${i.reminderStage} of 3 sent ${longDate(i.lastRemindedAt.slice(0, 10))}` : 'No reminder yet'}
+                      {i.nextReminderOn && data.profile?.reminders_on !== false ? ` · next ${longDate(i.nextReminderOn)}` : ''}
+                    </p>
+                  )}
                   {i.sendError && (
                     <p className="text-xs text-amber-500 mt-0.5 inline-flex items-center gap-1"><AlertTriangle className="w-3 h-3" />Not sent: {i.sendError}</p>
                   )}
@@ -587,6 +609,13 @@ function InvoicesSection({ data, onHold, reload, pdfHref }: { data: Data; onHold
                         <button type="button" disabled={!!busy} onClick={() => act(i, { action: 'send' }, 'Sent again', `Send invoice ${i.number} to ${i.clientName} again?`)}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border text-xs font-medium hover:bg-muted transition">
                           <Send className="w-3.5 h-3.5" />Send again
+                        </button>
+                      )}
+                      {i.display === 'overdue' && i.reminderStage !== null && i.reminderStage < 3 && (
+                        <button type="button" disabled={!!busy} onClick={() => act(i, { action: 'remind' }, 'Reminder sent',
+                          `Send ${i.clientName} a payment reminder for ${i.number} now?${i.reminderStage === 2 ? '\n\nThis is the final reminder.' : ''}`)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border text-xs font-medium hover:bg-muted transition text-amber-600">
+                          {busy === `${i.id}-remind-` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BellRing className="w-3.5 h-3.5" />}Remind
                         </button>
                       )}
                       {(i.display === 'sent' || i.display === 'overdue') && (

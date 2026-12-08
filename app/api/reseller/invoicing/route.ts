@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { requireReseller } from '@/lib/reseller'
 import { resellerViewer } from '@/lib/reseller-viewer'
 import {
-  invoicingOverview, saveProfile, saveClientBilling, stopClientBilling, sendInvoice, setInvoiceStatus, createOneOff,
+  invoicingOverview, saveProfile, saveClientBilling, stopClientBilling, sendInvoice, setInvoiceStatus, createOneOff, remindNow,
 } from '@/lib/reseller-invoicing'
 
 // The reseller's invoices to its own clients (lib/reseller-invoicing). Every
@@ -36,6 +36,8 @@ export async function POST(request: Request) {
       return reply(await stopClientBilling(db, reseller, String(body.billing_id || '')))
     case 'send':
       return reply(await sendInvoice(db, reseller, String(body.invoice_id || ''), body.message))
+    case 'remind':
+      return reply(await remindNow(db, reseller, String(body.invoice_id || '')))
     case 'set_status':
       return reply(await setInvoiceStatus(db, reseller, String(body.invoice_id || ''), body.to))
     case 'one_off':

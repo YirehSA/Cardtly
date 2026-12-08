@@ -413,8 +413,11 @@ export async function GET(request: Request) {
     // Its own catch, so a problem here never hides the passes above.
     let clientInvoices: any = null
     try {
-      const { runResellerInvoicing } = await import('@/lib/reseller-invoicing')
+      const { runResellerInvoicing, runResellerReminders } = await import('@/lib/reseller-invoicing')
       clientInvoices = await runResellerInvoicing(admin)
+      // Then payment reminders on their overdue invoices, 3, 14 and 30 days
+      // after the due date, for resellers that have them on.
+      clientInvoices = { ...clientInvoices, reminders: await runResellerReminders(admin) }
     } catch (e: any) {
       clientInvoices = { error: e?.message || 'reseller invoicing failed' }
     }
