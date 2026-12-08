@@ -1,7 +1,7 @@
 import { cache } from 'react'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { cardsEverSold } from '@/lib/reseller-levels-server'
-import { levelFor } from '@/lib/reseller-levels'
+import { effectiveLevel } from '@/lib/reseller-levels'
 import {
   cleanListing, listingFromRow, listingState, sortListings,
   type Listing, type ListingState, type PublicReseller,
@@ -13,7 +13,7 @@ import {
 // the select names only what the listing needs, and the result carries only
 // PublicReseller's fields.
 
-const PUBLIC_SELECT = 'id, name, status, listed, listing, listing_blocked'
+const PUBLIC_SELECT = 'id, name, status, listed, listing, listing_blocked, level'
 
 function db() {
   return createAdminClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!) as any
@@ -29,7 +29,7 @@ export function ownListing(reseller: any, cardsSold: number | null): {
     listed: reseller.listed === true,
     blocked: reseller.listing_blocked === true,
     listing,
-    state: listingState({ listed: reseller.listed, blocked: reseller.listing_blocked, status: reseller.status, cardsSold: cardsSold ?? 0, listing }),
+    state: listingState({ listed: reseller.listed, blocked: reseller.listing_blocked, status: reseller.status, cardsSold: cardsSold ?? 0, listing, level: reseller.level }),
   }
 }
 
@@ -74,10 +74,10 @@ export const publicListings = cache(async (): Promise<PublicReseller[]> => {
     for (const r of data) {
       const listing = listingFromRow(r.listing)
       const cardsSold = sold[r.id] || 0
-      if (listingState({ listed: r.listed, blocked: r.listing_blocked, status: r.status, cardsSold, listing }) !== 'live') continue
+      if (listingState({ listed: r.listed, blocked: r.listing_blocked, status: r.status, cardsSold, listing, level: r.level }) !== 'live') continue
       out.push({
         name: String(r.name || '').trim() || 'Cardtly reseller',
-        level: levelFor(cardsSold).key,
+        level: effectiveLevel(cardsSold, r.level).key,
         blurb: listing.blurb, city: listing.city, provinces: listing.provinces,
         phone: listing.phone, email: listing.email, website: listing.website,
       })

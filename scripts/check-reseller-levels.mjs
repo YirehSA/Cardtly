@@ -64,6 +64,43 @@ for (const [n, key] of [[0, 'starter'], [99, 'starter'], [100, 'bronze'], [249, 
   eq(L.progressLine(L.levelProgress(99)), '99 cards sold. 1 card more to Bronze.', 'the progress line says one card, not one cards')
 }
 
+// ── 1b. A level given by hand (Andre, 2026-12-08: McG360 to Bronze) ─────────
+eq(L.effectiveLevel(0, 'bronze').key, 'bronze', 'a reseller given Bronze is Bronze with no cards sold')
+eq(L.effectiveLevel(300, 'bronze').key, 'silver', 'cards sold past the given level win')
+eq(L.effectiveLevel(0, null).key, 'starter', 'no level given: earned only')
+eq(L.effectiveLevel(0, 'nonsense').key, 'starter', 'an unknown level is ignored')
+eq(L.effectiveLevel(150, 'starter').key, 'bronze', 'a lower stored level never holds a reseller back')
+{
+  const g = L.levelProgress(0, 'bronze')
+  eq([g.level.key, g.next?.key, g.toNext], ['bronze', 'silver', 250], 'progress for a reseller given Bronze points at Silver')
+}
+{
+  const server = read('lib/reseller-levels-server.ts')
+  // The announcement compares the level reached with the stored one: given
+  // Bronze early, the stored level is already Bronze, so nothing is announced.
+  if (!/const p = levelProgress\(sold\[r\.id\] \|\| 0, r\.level\)/.test(server)) bad('the daily check must count a level given by hand, or a reseller given Bronze is told to work towards Bronze')
+  if (!/if \(levelRank\(p\.level\.key\) > levelRank\(r\.level\)\)/.test(server)) bad('a level is announced only when it is higher than the stored one')
+}
+{
+  // The admin button (Andre, 2026-12-08: "Add a button so I can give levels").
+  const route = read('app/api/admin/resellers/route.ts')
+  const give = (route.match(/if \(body\.action === 'give_level'\) \{[\s\S]*?\n  \}\n/) || [''])[0]
+  if (!give) bad('admin must have the give_level action')
+  else {
+    if (!/const to = levelRank\(want\.key\) > levelRank\(earned\.key\) \? want\.key : earned\.key/.test(give)) bad('a given level must never go below what the cards sold have earned, or the daily check announces the earned level twice')
+    if (!/\.eq\('id', reseller\.id\)\.eq\('level', from\)/.test(give)) bad('giving a level must be compare-and-set on the level it was read at')
+    if (!/await audit\('admin_give_reseller_level'/.test(give)) bad('giving a level must be written to the audit log')
+    if (/send\(|Resend|levelUpEmail/.test(give)) bad('a level given by hand must not send an email')
+  }
+  if (/'give_level'/.test(read('lib/reseller-programme.ts'))) bad('giving levels is for admins, not the programme manager')
+  if (!/give_level: 'give a reseller a level'/.test(route)) bad('the programme manager must be told giving levels is for admins')
+  if (!/action: 'give_level', level: pick\.key/.test(read('components/admin/ResellersTab.tsx'))) bad('Admin, Resellers must have the Give level button')
+}
+{
+  const listing = read('lib/reseller-listing.ts')
+  if (!/levelRank\(effectiveLevel\(r\.cardsSold, r\.level\)\.key\) < levelRank\(LISTING_FROM\)/.test(listing)) bad('the public listing must honour a level given by hand')
+}
+
 // ── 2. Every card ever sold ─────────────────────────────────────────────────
 eq(L.cardsEverSoldFrom([
   { reseller_id: 'r1', organization_id: 'a', peak_seats: 10 },
@@ -110,9 +147,9 @@ if (!/level_nudged_month date\s+default \(date_trunc\('month', now\(\) at time z
 // ── 5. Wiring ───────────────────────────────────────────────────────────────
 if (!/checkResellerLevels\(admin\)/.test(read('app/api/cron/trial-reminders/route.ts'))) bad('the daily cron must run checkResellerLevels')
 if (!/cardsEverSold: everSold \? everSold\[reseller\.id\] \?\? 0 : null/.test(read('app/api/reseller/route.ts'))) bad('/api/reseller must return cards ever sold')
-if (!/<ResellerLevelCard cardsSold=\{data\.cardsEverSold\} \/>/.test(read('components/reseller/ResellerPanel.tsx'))) bad('the Reseller page must show the level')
+if (!/<ResellerLevelCard cardsSold=\{data\.cardsEverSold\} given=\{data\.levelGiven\} \/>/.test(read('components/reseller/ResellerPanel.tsx'))) bad('the Reseller page must show the level, including one given by hand')
 if (!/cardsEverSold: everSold \? everSold\[r\.id\] \?\? 0 : null/.test(read('app/api/admin/resellers/route.ts'))) bad('admin must get cards ever sold')
-if (!/levelProgress\(r\.cardsEverSold\)/.test(read('components/admin/ResellersTab.tsx'))) bad('admin must show each reseller\'s level')
+if (!/levelProgress\(r\.cardsEverSold, r\.level\)/.test(read('components/admin/ResellersTab.tsx'))) bad('admin must show each reseller\'s level, including one given by hand')
 if (!/check-reseller-levels\.mjs/.test(read('package.json'))) bad('prebuild must run this check')
 
 // ── 6. The badges (lib/reseller-badge) ──────────────────────────────────────

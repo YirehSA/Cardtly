@@ -10,6 +10,7 @@ import { syncResellerFreeCard, FREE_CARD_TEXT, mainLogin } from '@/lib/reseller-
 import { requireResellerProgramme, managerMay, adminOnly } from '@/lib/reseller-programme'
 import { resellerDeleteBlocker, neverIssued, LIVE_NFC_STATUSES, type ResellerDeleteFacts } from '@/lib/reseller-delete'
 import { cardsEverSold } from '@/lib/reseller-levels-server'
+import { RESELLER_LEVELS, levelFor, levelRank } from '@/lib/reseller-levels'
 import { ownListing } from '@/lib/reseller-listing-server'
 
 // Admin: the resellers, their pools and prices, their clients, and what they
@@ -287,6 +288,7 @@ export async function PATCH(request: Request) {
       change_email: "change a reseller's login email",
       end: 'end or restart a reseller', restart: 'end or restart a reseller', delete: 'delete a reseller',
       draft_month: 'draft reseller invoices', sync_free_card: "change a reseller's free card",
+      give_level: 'give a reseller a level',
     } as Record<string, string>)[String(body.action)] || 'do that')
   }
 
@@ -616,6 +618,38 @@ export async function PATCH(request: Request) {
     const free = await syncResellerFreeCard(db, { ...reseller, status: 'active' }).catch(() => null)
     await audit('restart_reseller', { free_card: free?.state || null })
     return NextResponse.json({ ok: true, ...(free ? { warning: FREE_CARD_TEXT[free.state] } : {}) })
+  }
+
+  // A level given by hand (Andre, 2026-12-08: "Add a button so I can give
+  // levels in admin"). Admins only: not on MANAGER_RESELLER_ACTIONS.
+  //
+  // resellers.level is also the level the daily check has announced
+  // (lib/reseller-levels-server), so it is never set below what the cards
+  // sold have earned: that would make the check announce the earned level a
+  // second time. Choosing the earned level, or anything below it, takes a
+  // hand-given level away. A level given here is never announced by email.
+  if (body.action === 'give_level') {
+    const want = RESELLER_LEVELS.find(l => l.key === body.level)
+    if (!want) return NextResponse.json({ error: 'Choose a level.' }, { status: 400 })
+    const sold = await cardsEverSold(db, [reseller.id])
+    if (!sold) return NextResponse.json({ error: 'Could not count the cards sold, so the level was not changed.' }, { status: 500 })
+    const cards = sold[reseller.id] || 0
+    const earned = levelFor(cards)
+    const to = levelRank(want.key) > levelRank(earned.key) ? want.key : earned.key
+    const from = reseller.level || 'starter'
+    if (to === from) return NextResponse.json({ ok: true, level: to })
+    const { data: saved, error } = await db.from('resellers')
+      .update({ level: to, level_reached_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq('id', reseller.id).eq('level', from).select('id')
+    if (error) return NextResponse.json({ error: /level/.test(error.message || '') ? 'Reseller levels need migration 107.' : error.message }, { status: 500 })
+    if (!saved?.length) return NextResponse.json({ error: 'Their level changed just now. Refresh and try again.' }, { status: 409 })
+    await audit('admin_give_reseller_level', { from, to, earned: earned.key, cards_sold: cards })
+    return NextResponse.json({
+      ok: true, level: to,
+      warning: to === earned.key && levelRank(want.key) <= levelRank(earned.key) && from !== earned.key
+        ? `Back to ${earned.name}, the level their ${cards} card${cards === 1 ? '' : 's'} sold have earned.`
+        : undefined,
+    })
   }
 
   if (body.action === 'sync_free_card') {

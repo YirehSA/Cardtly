@@ -7,7 +7,7 @@ import { Section, Stat, inputClass, inputStyle, grad, fmtDate } from './shared'
 import { money, toCents, toRands, StatusPill as InvoicePill } from './billing/shared'
 import { addressLine } from '@/lib/reseller-application'
 import NfcWriteButton from '@/components/nfc/NfcWriteButton'
-import { levelProgress } from '@/lib/reseller-levels'
+import { levelProgress, levelFor, levelRank, RESELLER_LEVELS } from '@/lib/reseller-levels'
 import { LevelBadge } from '@/components/reseller/ResellerLevelCard'
 import { LISTING_PATH, LISTING_STATE_ADMIN, type ListingState } from '@/lib/reseller-listing'
 
@@ -272,7 +272,11 @@ function ResellerCard({ r, isAdmin, open, onToggle, reload }: { r: any; isAdmin:
   const ended = r.status === 'ended'
   // Their level (lib/reseller-levels), from every card ever sold. Left out
   // when the count could not be read.
-  const level = typeof r.cardsEverSold === 'number' ? levelProgress(r.cardsEverSold) : null
+  const level = typeof r.cardsEverSold === 'number' ? levelProgress(r.cardsEverSold, r.level) : null
+  // What the cards sold have earned, to tell a level given by hand apart.
+  const earned = typeof r.cardsEverSold === 'number' ? levelFor(r.cardsEverSold) : null
+  const givenByHand = !!(level && earned && levelRank(level.level.key) > levelRank(earned.key))
+  const [levelPick, setLevelPick] = useState<string>('')
 
   return (
     <div className="rounded-xl border" style={{ borderColor: 'rgba(255,255,255,0.08)', background: 'rgba(255,255,255,0.02)' }}>
@@ -304,6 +308,42 @@ function ResellerCard({ r, isAdmin, open, onToggle, reload }: { r: any; isAdmin:
 
       {open && (
         <div className="px-4 pb-4 space-y-4 border-t" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
+          {/* Give a level by hand (lib/reseller-levels effectiveLevel). Admins
+              only; the route refuses the programme manager. It never goes
+              below what their cards sold have earned, and sends no email. */}
+          {isAdmin && level && earned && (
+            <div className="mt-3 flex items-center gap-3 flex-wrap rounded-lg px-3 py-2"
+              style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+              <LevelBadge levelKey={level.level.key} size={28} />
+              <p className="text-xs flex-1 min-w-[200px]" style={{ color: 'rgba(255,255,255,0.7)' }}>
+                <span className="text-white font-semibold">{level.level.name}</span>
+                {givenByHand ? `, given by hand. Their ${level.cardsSold} card${level.cardsSold === 1 ? '' : 's'} sold have earned ${earned.name}.` : `, earned with ${level.cardsSold} card${level.cardsSold === 1 ? '' : 's'} sold.`}
+              </p>
+              <select value={levelPick || level.level.key} onChange={e => setLevelPick(e.target.value)} aria-label={`Level for ${r.name}`}
+                className="px-2 py-1.5 rounded-lg text-xs"
+                style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', color: '#fff' }}>
+                {RESELLER_LEVELS.map(l => (
+                  <option key={l.key} value={l.key} style={{ color: '#000' }}>
+                    {l.name}{l.key === earned.key ? ' (earned)' : levelRank(l.key) < levelRank(earned.key) ? ' (below earned)' : ''}
+                  </option>
+                ))}
+              </select>
+              <button type="button" disabled={!!busy || !levelPick || levelPick === level.level.key}
+                onClick={async () => {
+                  const pick = RESELLER_LEVELS.find(l => l.key === levelPick)
+                  if (!pick) return
+                  const down = levelRank(pick.key) <= levelRank(earned.key)
+                  if (!confirm(down
+                    ? `Take ${r.name}'s hand-given level away?\n\nThey go back to ${earned.name}, what their cards sold have earned.`
+                    : `Give ${r.name} ${pick.name}?\n\nIt shows on their Reseller page, their badge and their listing on cardtly.com straight away. No email is sent. It stays until their cards sold earn a higher level.`)) return
+                  if (await patch('level', { action: 'give_level', level: pick.key }, down ? `${r.name} is back to ${earned.name}` : `${r.name} is now ${pick.name}`)) setLevelPick('')
+                }}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-40"
+                style={{ background: 'rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.9)' }}>
+                {busy === 'level' ? 'Saving' : 'Give level'}
+              </button>
+            </div>
+          )}
           {/* Their Reseller page as their main login sees it, read-only
               (app/dashboard/reseller ?as=). Admins only: /api/reseller checks
               again. */}

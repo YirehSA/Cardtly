@@ -29,8 +29,8 @@ export function LevelBadge({ levelKey, size = 'md', locked = false }: {
   )
 }
 
-export default function ResellerLevelCard({ cardsSold }: { cardsSold: number }) {
-  const p = levelProgress(cardsSold)
+export default function ResellerLevelCard({ cardsSold, given }: { cardsSold: number; given?: string | null }) {
+  const p = levelProgress(cardsSold, given)
   // Open while there is still a level to reach, so a new reseller sees what
   // is on offer without looking for it.
   const [open, setOpen] = useState(p.level.key !== 'platinum')

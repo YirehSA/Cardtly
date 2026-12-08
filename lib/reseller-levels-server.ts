@@ -193,7 +193,9 @@ export async function checkResellerLevels(db: any, now = new Date()): Promise<{ 
 
   for (const r of live) {
     try {
-      const p = levelProgress(sold[r.id] || 0)
+      // With the level given by hand, so a reseller given Bronze early is
+      // neither announced to nor told it is still working towards Bronze.
+      const p = levelProgress(sold[r.id] || 0, r.level)
       let announced = false
 
       if (levelRank(p.level.key) > levelRank(r.level)) {

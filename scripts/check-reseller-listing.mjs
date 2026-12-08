@@ -83,7 +83,9 @@ eq(L.listingFromRow(null), { blurb: '', city: '', provinces: [], phone: '', emai
 const srv = read('lib/reseller-listing-server.ts')
 const sel = /PUBLIC_SELECT = '([^']+)'/.exec(srv)
 if (!sel) bad('the public select must be one literal list of columns')
-else eq(sel[1], 'id, name, status, listed, listing, listing_blocked', 'the public page reads only the listing columns')
+// level: the level given by hand (lib/reseller-levels effectiveLevel). The
+// level is shown on the listing anyway, so reading it reveals nothing new.
+else eq(sel[1], 'id, name, status, listed, listing, listing_blocked, level', 'the public page reads only the listing columns')
 const pushed = /out\.push\(\{([\s\S]*?)\}\)/.exec(srv)
 if (!pushed) bad('the public read must build each reseller in one out.push({...})')
 else {

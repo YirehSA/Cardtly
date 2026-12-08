@@ -77,6 +77,24 @@ export function levelFor(cardsSold: unknown): ResellerLevel {
   return at
 }
 
+/**
+ * The level a reseller is at: what its cards sold have earned, or the level
+ * Cardtly gave it by hand, whichever is higher (Andre, 2026-12-08: "Switch
+ * McG360 to a bronze now so he shows. But only him").
+ *
+ * The level given by hand is resellers.level, the same column the daily check
+ * raises when a level is earned (lib/reseller-levels-server). It only ever
+ * goes up, so a level given early stays until the cards sold pass it. And
+ * because the check announces a level only when the EARNED one beats the
+ * stored one, a reseller given Bronze early is never sent "you reached
+ * Bronze" for cards they have not sold.
+ */
+export function effectiveLevel(cardsSold: unknown, given?: unknown): ResellerLevel {
+  const earned = levelFor(cardsSold)
+  const g = RESELLER_LEVELS.find(l => l.key === given)
+  return g && levelRank(g.key) > levelRank(earned.key) ? g : earned
+}
+
 export function levelRank(key: unknown): number {
   return Math.max(0, RESELLER_LEVELS.findIndex(l => l.key === key))
 }
@@ -91,9 +109,9 @@ export interface LevelProgress {
   percent: number
 }
 
-export function levelProgress(cardsSold: unknown): LevelProgress {
+export function levelProgress(cardsSold: unknown, given?: unknown): LevelProgress {
   const n = clean(cardsSold)
-  const level = levelFor(n)
+  const level = effectiveLevel(n, given)
   const next = RESELLER_LEVELS[levelRank(level.key) + 1] || null
   if (!next) return { cardsSold: n, level, next: null, toNext: 0, percent: 100 }
   const span = next.from - level.from

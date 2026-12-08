@@ -17,7 +17,7 @@
 // compile it on its own.
 
 import { SA_PROVINCES } from './pro-bundle'
-import { levelFor, levelRank, type LevelKey } from './reseller-levels'
+import { effectiveLevel, levelRank, type LevelKey } from './reseller-levels'
 
 export const LISTING_PATH = '/find-a-reseller'
 /** The first level that is listed. */
@@ -117,12 +117,14 @@ export type ListingState = 'live' | 'waiting_level' | 'incomplete' | 'inactive' 
 
 export function listingState(r: {
   listed: unknown; blocked: unknown; status: unknown; cardsSold: unknown; listing: Listing
+  /** The level given by hand (resellers.level), if any. */
+  level?: unknown
 }): ListingState {
   if (r.blocked === true) return 'blocked'
   if (r.listed !== true) return 'off'
   if (r.status !== 'active') return 'inactive'
   if (!r.listing.provinces.length || (!r.listing.phone && !r.listing.email)) return 'incomplete'
-  if (levelRank(levelFor(r.cardsSold).key) < levelRank(LISTING_FROM)) return 'waiting_level'
+  if (levelRank(effectiveLevel(r.cardsSold, r.level).key) < levelRank(LISTING_FROM)) return 'waiting_level'
   return 'live'
 }
 

@@ -41,6 +41,8 @@ interface Data {
   sold: number
   /** Every card ever sold, for the level. Null when it could not be read. */
   cardsEverSold?: number | null
+  /** The level Cardtly gave by hand (resellers.level), if any. */
+  levelGiven?: string | null
   /** Their listing on cardtly.com. Null before migration 108. */
   listing?: OwnListing | null
   left: number
@@ -170,7 +172,7 @@ export default function ResellerPanel({ initialTab = 'clients', previewOf }: { i
         </div>
       )}
 
-      {typeof data.cardsEverSold === 'number' && <ResellerLevelCard cardsSold={data.cardsEverSold} />}
+      {typeof data.cardsEverSold === 'number' && <ResellerLevelCard cardsSold={data.cardsEverSold} given={data.levelGiven} />}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <Stat label="Seats in your pool" value={r.seatPool} />
@@ -212,7 +214,7 @@ export default function ResellerPanel({ initialTab = 'clients', previewOf }: { i
         {tab === 'invoices' && <InvoicesSection data={data} adminPdf={!!previewOf} />}
         {tab === 'billing' && <ResellerInvoicing onHold={onHold} previewOf={previewOf ? { id: previewOf.id } : undefined} />}
         {tab === 'listing' && (
-          <ResellerListingForm own={data.listing} resellerName={r.name} cardsSold={data.cardsEverSold ?? 0} onHold={onHold || !!previewOf} reload={load} />
+          <ResellerListingForm own={data.listing} resellerName={r.name} cardsSold={data.cardsEverSold ?? 0} given={data.levelGiven} onHold={onHold || !!previewOf} reload={load} />
         )}
       </fieldset>
     </div>

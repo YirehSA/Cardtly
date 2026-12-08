@@ -91,6 +91,8 @@ export default function Footer() {
             <FooterLinkList items={[
               { href: '/about',             label: 'About us' },
               { href: '/contact',           label: 'Contact' },
+              // Since McG360 was listed (2026-12-08): someone to buy Cardtly from.
+              { href: '/find-a-reseller',   label: 'Find a reseller' },
               { href: '/resellers',         label: 'Become a reseller' },
               { href: '/privacy',           label: 'Privacy policy' },
               { href: '/terms',             label: 'Terms of service' },

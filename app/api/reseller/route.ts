@@ -98,6 +98,8 @@ export async function GET(request: Request) {
     // Null when it could not be read: the level card is then left out rather
     // than shown short.
     cardsEverSold: everSold ? everSold[reseller.id] ?? 0 : null,
+    // The level given by hand, if higher than what cards sold have earned.
+    levelGiven: reseller.level || null,
     // Their listing on cardtly.com/find-a-reseller. Null before migration 108.
     listing: ownListing(reseller, everSold ? everSold[reseller.id] ?? 0 : null),
     left: Math.max(0, reseller.seat_pool - sold),

@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { ExternalLink, Loader2, Save } from 'lucide-react'
 import { SA_PROVINCES } from '@/lib/pro-bundle'
-import { levelFor, levelRank } from '@/lib/reseller-levels'
+import { effectiveLevel, levelRank } from '@/lib/reseller-levels'
 import {
   BLURB_MAX, LISTING_FROM, LISTING_PATH, LISTING_STATE_TEXT,
   type Listing, type ListingState,
@@ -28,10 +28,12 @@ const TONE: Record<ListingState, string> = {
   blocked: 'bg-red-500/10 border-red-500/30 text-red-600 dark:text-red-400',
 }
 
-export default function ResellerListingForm({ own, resellerName, cardsSold, onHold, reload }: {
+export default function ResellerListingForm({ own, resellerName, cardsSold, given, onHold, reload }: {
   own: OwnListing | null | undefined
   resellerName: string
   cardsSold: number
+  /** The level given by hand, if any (lib/reseller-levels effectiveLevel). */
+  given?: string | null
   onHold: boolean
   reload: () => void
 }) {
@@ -50,7 +52,7 @@ export default function ResellerListingForm({ own, resellerName, cardsSold, onHo
 
   // The preview shows the level they will be listed at: their own, or Bronze
   // if they have not reached it yet (Starter is never listed).
-  const level = levelFor(cardsSold)
+  const level = effectiveLevel(cardsSold, given)
   const shownLevel = levelRank(level.key) < levelRank(LISTING_FROM) ? LISTING_FROM : level.key
   const locked = onHold || own.blocked
 
