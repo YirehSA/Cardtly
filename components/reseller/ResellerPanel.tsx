@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
-  Building2, Plus, Loader2, Wifi, Receipt, Globe, Eye, Pause, Play, XCircle, Mail, Download, Check, AlertTriangle, X, User,
+  Building2, Plus, Loader2, Wifi, Receipt, Globe, Eye, Pause, Play, XCircle, Mail, Download, Check, AlertTriangle, X, User, FileText,
 } from 'lucide-react'
 import {
   randCents, nfcOrderTotalCents, monthLabel, monthsInclusive, addMonths, YEAR_MONTHS,
@@ -11,8 +11,9 @@ import {
 } from '@/lib/reseller-pricing'
 import ResellerLevelCard from './ResellerLevelCard'
 import ResellerListingForm, { type OwnListing } from './ResellerListingForm'
+import ResellerInvoicing from './ResellerInvoicing'
 
-export type Tab = 'clients' | 'nfc' | 'invoices' | 'listing'
+export type Tab = 'clients' | 'nfc' | 'invoices' | 'billing' | 'listing'
 
 // The reseller's own page. Everything comes from /api/reseller, which scopes
 // every read and write to the reseller this login runs.
@@ -183,7 +184,9 @@ export default function ResellerPanel({ initialTab = 'clients', previewOf }: { i
         {([
           ['clients', 'Clients', Building2, data.clients.length || null],
           ['nfc', 'NFC cards', Wifi, data.nfcOrders.length || null],
-          ['invoices', 'Invoices', Receipt, data.invoices.length || null],
+          ['invoices', 'Cardtly invoices', Receipt, data.invoices.length || null],
+          // Their own invoices to their clients (lib/reseller-invoicing).
+          ['billing', 'Invoice clients', FileText, null],
           ['listing', 'Listing', Globe, null],
         ] as const).map(([id, label, Icon, count]) => {
           const active = tab === id
@@ -207,6 +210,7 @@ export default function ResellerPanel({ initialTab = 'clients', previewOf }: { i
         {tab === 'clients' && <ClientsSection data={data} onHold={onHold} reload={load} />}
         {tab === 'nfc' && <NfcSection data={data} onHold={onHold} reload={load} />}
         {tab === 'invoices' && <InvoicesSection data={data} adminPdf={!!previewOf} />}
+        {tab === 'billing' && <ResellerInvoicing onHold={onHold} previewOf={previewOf ? { id: previewOf.id } : undefined} />}
         {tab === 'listing' && (
           <ResellerListingForm own={data.listing} resellerName={r.name} cardsSold={data.cardsEverSold ?? 0} onHold={onHold || !!previewOf} reload={load} />
         )}

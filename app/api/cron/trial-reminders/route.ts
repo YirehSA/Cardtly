@@ -408,11 +408,21 @@ export async function GET(request: Request) {
     // live, off when paused, cancelled, deleted or their reseller ended.
     const { syncAllSoloCards } = await import('@/lib/reseller-solo')
     const soloCards = await syncAllSoloCards(admin)
+    // Resellers' own invoices to their clients (lib/reseller-invoicing): every
+    // one due today is issued, and sent unless the reseller checks it first.
+    // Its own catch, so a problem here never hides the passes above.
+    let clientInvoices: any = null
+    try {
+      const { runResellerInvoicing } = await import('@/lib/reseller-invoicing')
+      clientInvoices = await runResellerInvoicing(admin)
+    } catch (e: any) {
+      clientInvoices = { error: e?.message || 'reseller invoicing failed' }
+    }
     // Levels last, after today's seats are recorded: a new level is announced
     // once, and the monthly progress email goes on the first run of a month.
     const { checkResellerLevels } = await import('@/lib/reseller-levels-server')
     const levels = await checkResellerLevels(admin)
-    resellers = { seats, drafts, freeCards, soloCards, levels }
+    resellers = { seats, drafts, freeCards, soloCards, clientInvoices, levels }
   } catch (e: any) {
     resellers = { error: e?.message || 'reseller pass failed' }
   }

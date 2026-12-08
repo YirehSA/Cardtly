@@ -22,7 +22,7 @@ export default async function ResellerPage({ searchParams }: { searchParams: Pro
   // ?tab=nfc opens on NFC cards, for the NFC Cards page's "Order NFC cards";
   // ?tab=listing on their listing, for the level-up email.
   const { tab, as } = await searchParams
-  const initialTab: Tab = tab === 'nfc' || tab === 'invoices' || tab === 'listing' ? tab : 'clients'
+  const initialTab: Tab = tab === 'nfc' || tab === 'invoices' || tab === 'billing' || tab === 'listing' ? tab : 'clients'
 
   if (as) {
     if (!(await isAdminUser(user.id))) redirect('/dashboard')

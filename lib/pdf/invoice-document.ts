@@ -86,6 +86,14 @@ export interface DocView {
     qr?: string | null
     swoosh?: string | null
   }
+
+  /**
+   * A reseller's own invoice to its client (lib/reseller-invoicing, Andre
+   * 2026-12-08: "the invoice comes from their company and not Cardtly"). No
+   * Cardtly tagline, gradient rule, QR or corner graphic: only the issuer's
+   * own name, logo and details. accent colours the rule under the header.
+   */
+  whiteLabel?: { accent?: string | null } | null
 }
 
 // Taken off the letterhead itself rather than picked: these are the exact
@@ -101,6 +109,11 @@ const GRADIENT = [
   '#1fbbfb', '#20a1f5', '#2587ef', '#4569eb', '#6a4be6',
   '#8e39da', '#b42fc9', '#d427ae', '#f12186',
 ]
+
+/** A #rgb or #rrggbb colour, or null. Anything else could not be drawn. */
+function safeColour(c: string | null | undefined): string | null {
+  return typeof c === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(c.trim()) ? c.trim() : null
+}
 
 // A4 width less the page's horizontal padding on both sides.
 const CONTENT_W = 595.28 - 44 * 2
@@ -289,7 +302,7 @@ export function invoiceDocument(d: DocView): PdfNode {
           d.from.logoUrl ? image({ style: s.logo, src: d.from.logoUrl }) : null,
           view(null,
             text({ style: s.brandName }, d.from.tradingName || d.from.legalName),
-            text({ style: s.tagline }, 'YOUR ESSENCE. ONE CONNECTION'),
+            d.whiteLabel ? null : text({ style: s.tagline }, 'YOUR ESSENCE. ONE CONNECTION'),
           ),
         ),
         view(null,
@@ -309,7 +322,9 @@ export function invoiceDocument(d: DocView): PdfNode {
         ),
       ),
 
-      gradientRule(),
+      d.whiteLabel
+        ? view({ style: { height: 1.5, marginVertical: 14, backgroundColor: safeColour(d.whiteLabel.accent) || RULE } })
+        : gradientRule(),
 
       // ── Who, and to whom ────────────────────────────────────────────────
       view({ style: s.row },
