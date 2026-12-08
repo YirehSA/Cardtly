@@ -1,9 +1,11 @@
 import type { Metadata } from 'next'
+import Link from 'next/link'
 import Navbar from '@/components/marketing/Navbar'
 import Footer from '@/components/marketing/Footer'
 import Reveal from '@/components/marketing/Reveal'
 import ResellerApplyForm from '@/components/marketing/ResellerApplyForm'
-import { Tags, LayoutDashboard, Wifi, Receipt, Server, Users, ArrowDown } from 'lucide-react'
+import { Tags, LayoutDashboard, Wifi, Receipt, Server, Users, ArrowDown, MapPin } from 'lucide-react'
+import { LISTING_PATH } from '@/lib/reseller-listing'
 
 // Become a reseller: what it is, then the application form.
 //
@@ -101,11 +103,19 @@ export default function ResellersPage() {
               For marketing agencies, print shops and anyone whose clients need business cards. You bring the clients and set the price.
               We run the platform, and your clients never see ours.
             </p>
-            <a href="#apply"
-              className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl text-sm font-bold text-white transition hover:opacity-90"
-              style={{ background: grad, boxShadow: '0 4px 24px rgba(124,58,237,0.35)' }}>
-              Apply to become a reseller <ArrowDown className="w-4 h-4" />
-            </a>
+            {/* Find a reseller first, for a visitor who came to buy rather than
+                to sell; applying stays the filled, main button. */}
+            <div className="flex flex-wrap items-center gap-3 justify-center lg:justify-start">
+              <Link href={LISTING_PATH}
+                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl text-sm font-bold text-white transition bg-white/5 border border-white/20 hover:bg-white/10">
+                <MapPin className="w-4 h-4" /> Find a reseller
+              </Link>
+              <a href="#apply"
+                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl text-sm font-bold text-white transition hover:opacity-90"
+                style={{ background: grad, boxShadow: '0 4px 24px rgba(124,58,237,0.35)' }}>
+                Apply to become a reseller <ArrowDown className="w-4 h-4" />
+              </a>
+            </div>
           </div>
           <PanelPreview />
         </div>
